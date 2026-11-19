@@ -1,0 +1,36 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - nilerr
+    - unparam
+    - usestdlibvars
+  exclusions:
+    rules:
+      # Wails mobile scaffolding is not part of the v1 Linux target.
+      - path: ^build/
+        linters:
+          - gosec
+          - unused
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/cooper/lalinterm
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

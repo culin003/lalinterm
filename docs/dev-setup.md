@@ -1,0 +1,281 @@
+# 开发环境说明
+
+> 日期：2026-11-19  
+> 环境：EndeavourOS（Arch Linux rolling）  
+> 用途：记录 Lalinterm 开发所需组件、版本、安装位置和验证方式。
+
+---
+
+## 1. 环境概览
+
+| 组件 | 版本 | 状态 |
+|---|---|---|
+| OS | EndeavourOS（Arch rolling） | 已就绪 |
+| Go | 1.27.2 | 已安装 |
+| Node.js | 24.16.0 | 已安装 |
+| npm | 12.0.1 | 已安装 |
+| Wails CLI | v3.1.0 | 已安装到 `~/go/bin/wails3` |
+| golangci-lint | v2.15.0 | 已安装到 `~/go/bin/golangci-lint` |
+| govulncheck | v1.10.0 | 已安装到 `~/go/bin/govulncheck` |
+| goimports | v0.53.0 | 已安装到 `~/go/bin/goimports` |
+| Docker | 29.9.0 | 已安装，当前用户可访问 |
+| Git | 2.56.0 | 已安装 |
+| GTK3 | 3.24.52 | 已安装 |
+| WebKitGTK 4.1 | 2.54.1 | 已安装 |
+| GTK4 | 4.24.1 | 已安装 |
+| webkitgtk-6.0 | 2.54.1 | 已安装（Wails v3 默认依赖） |
+| gcc | 16.2.1 | 已安装 |
+| pkgconf | 3.0.7 | 已安装 |
+| base-devel | 1-2 | 已安装 |
+
+> Node.js/npm 来自 `/home/cooper/MySoft/node-v24.16.0-linux-x64`，不是 pacman 包，版本以 `node --version` 为准。
+
+---
+
+## 2. 已完成的安装
+
+### 2.1 Go 工具
+
+安装位置：`/home/cooper/go/bin`
+
+```bash
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+go install golang.org/x/tools/cmd/goimports@v0.53.0
+```
+
+当前实际版本：
+
+- Wails：`v3.1.0`（命令名 `wails3`）
+- golangci-lint：`2.15.0`
+- govulncheck：`v1.10.0`
+- goimports：`v0.53.0`（`golang.org/x/tools v0.53.0`）
+
+> `wails3` CLI 按默认 GTK4 + WebKitGTK 6.0 环境安装；项目构建默认也使用该后端，无需额外标签。
+
+### 2.2 PATH
+
+已在 `~/.bashrc` 末尾加入：
+
+```bash
+# lalinterm: Go tools (wails3, golangci-lint, govulncheck, goimports)
+export PATH="$HOME/go/bin:$PATH"
+```
+
+新开终端后生效；当前终端可执行：
+
+```bash
+source ~/.bashrc
+```
+
+验证：
+
+```bash
+command -v wails3 golangci-lint govulncheck goimports
+```
+
+> `wails3` 生成的 `Taskfile.yml` 会再次调用同名的 `wails3` 命令，因此构建时 `~/go/bin` 必须在 `PATH` 中，不能只用绝对路径调用 CLI。
+
+### 2.3 代理
+
+开发机代理：`http://127.0.0.1:7897`
+
+`~/.bashrc` 已包含：
+
+```bash
+export http_proxy="http://127.0.0.1:7897"
+export https_proxy="http://127.0.0.1:7897"
+```
+
+本次安装 Go 工具和 npm 依赖时也显式传入了：
+
+```bash
+HTTPS_PROXY=http://127.0.0.1:7897
+HTTP_PROXY=http://127.0.0.1:7897
+npm_config_proxy=http://127.0.0.1:7897
+npm_config_https_proxy=http://127.0.0.1:7897
+```
+
+### 2.4 系统依赖
+
+当前环境已经具备：
+
+- `gtk4`
+- `webkitgtk-6.0`
+- `gtk3`（兼容回退）
+- `webkit2gtk-4.1`（兼容回退）
+- `gcc`
+- `make`
+- `pkgconf` / `pkg-config`
+- `base-devel`
+- `docker`
+- `git`
+- `curl`
+
+本次没有执行需要 sudo 的系统包安装。
+
+---
+
+## 3. 验证结果
+
+### 3.1 版本检查
+
+```bash
+wails3 version
+golangci-lint --version
+govulncheck -version
+go version
+node --version
+npm --version
+docker info --format '{{.ServerVersion}}'
+```
+
+预期输出：
+
+```text
+v3.1.0
+golangci-lint has version 2.15.0 ...
+Scanner: govulncheck@v1.10.0
+go version go1.27.2 ...
+v24.16.0
+12.0.1
+29.9.0
+```
+
+### 3.2 Wails 构建冒烟测试
+
+已用临时 Vue + TypeScript 模板验证：
+
+```bash
+wails3 init -n wails3-smoke -t vue -mod github.com/cooper/wails3-smoke
+cd wails3-smoke
+wails3 build
+```
+
+结果：构建成功，生成 Linux ELF 可执行文件 `bin/wails3-smoke`。
+
+构建流程包含：
+
+- `wails3 generate icons`
+- `wails3 generate bindings`
+- `npm install`
+- `npm run build`
+- `go build -tags production -trimpath -buildvcs=false -ldflags="-w -s"`
+
+动态链接验证：
+
+```text
+libwebkitgtk-6.0.so.4 => /usr/lib/libwebkitgtk-6.0.so.4
+libgtk-4.so.1       => /usr/lib/libgtk-4.so.1
+libjavascriptcoregtk-6.0.so.1 => /usr/lib/libjavascriptcoregtk-6.0.so.1
+```
+
+构建过程中会出现 GTK4/GDK X11 弃用 API 的 C 编译警告（`gdk_x11_surface_get_xid` 等），来自 Wails 运行时，不影响构建结果。
+
+### 3.3 关于 `wails3 doctor`
+
+`wails3 doctor -json` 当前结果：
+
+```json
+{
+  "build": { "wailsVersion": "v3.1.0" },
+  "dependencies": {
+    "gtk3 (legacy)": "1:3.24.52-2",
+    "webkit2gtk (legacy)": "2.54.1-1",
+    "gtk4": "1:4.24.1-1",
+    "webkitgtk-6.0": "2.54.1-1"
+  },
+  "ready": true
+}
+```
+
+Wails v3 默认使用 GTK4 + `webkitgtk-6.0`，本机已安装并验证构建通过，直接使用：
+
+```bash
+wails3 build
+```
+
+GTK3 + WebKitGTK 4.1 仍保留在系统中，仅作为兼容回退：
+
+```bash
+wails3 build -tags gtk3
+```
+
+除非目标环境确实只有 GTK3，否则不要使用 `-tags gtk3`。
+
+---
+
+## 4. 构建约定
+
+### 4.1 Linux
+
+Linux 默认使用 GTK4 + WebKitGTK 6.0，构建和开发命令不需要额外标签：
+
+```bash
+wails3 build
+wails3 dev
+```
+
+后续 `Makefile` 会封装为：
+
+```bash
+make build
+make dev
+```
+
+仅在需要兼容只有 GTK3 + WebKitGTK 4.1 的环境时，才使用 `-tags gtk3`，且必须在 CI 中单独验证。
+
+### 4.2 前端
+
+Wails 构建会自动执行前端依赖安装和构建。需要单独执行时：
+
+```bash
+cd frontend
+npm install
+npm run build
+```
+
+npm 会继承 `http_proxy` / `https_proxy`。如果遇到网络问题，可显式设置：
+
+```bash
+npm_config_proxy=http://127.0.0.1:7897
+npm_config_https_proxy=http://127.0.0.1:7897
+```
+
+### 4.3 Go
+
+Go 默认使用 `proxy.golang.org`，会继承 `HTTPS_PROXY`。如果代理不可用，可临时切换：
+
+```bash
+GOPROXY=https://proxy.golang.org,direct
+```
+
+---
+
+## 5. 与 Wails v2 的差异
+
+项目已从 Wails v2.17.1 切换到 Wails v3.1.0，相关差异：
+
+| 项目 | Wails v2.17.1 | Wails v3.1.0 |
+|---|---|---|
+| CLI | `wails` | `wails3` |
+| 项目结构 | `main.go` + `frontend/` + `wails.json` | `main.go` + `frontend/` + `Taskfile.yml` + `build/` |
+| 构建配置 | `wails.json` | `build/config.yml` + `Taskfile.yml` |
+| Linux 后端 | GTK3 + WebKitGTK 4.1（`-tags webkit2_41`） | GTK4 + WebKitGTK 6.0（默认，无需标签） |
+| 应用 API | `wails.Run(&options.App{...})` | `application.New(...)` / `app.Run()` |
+| 绑定生成 | `wails generate module` | `wails3 generate bindings` |
+
+v2 CLI 已从 `~/go/bin` 移除，避免误用。旧 v2 项目不能直接用 `wails3` 构建，需要按 v3 模板重建结构。
+
+---
+
+## 6. 下一步
+
+环境已就绪，下一步初始化项目：
+
+1. 创建 `go.mod`、`cmd/lalinterm`、`internal/` 目录结构；
+2. 初始化 Wails v3 + Vue 3 + TypeScript 前端；
+3. 添加 `Makefile`、`.golangci.yml`、`.gitignore`；
+4. 按 M1 实现 Vault、主机管理、Auth/PromptBroker、连接组和单终端流控；
+5. 每个主要流程先写测试，通过质量门禁后再进入下一步。

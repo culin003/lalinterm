@@ -1,0 +1,97 @@
+# Lalinterm
+
+Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目标是把终端会话、SFTP、跳板、隧道、批量操作和 AI 辅助整合到一个工作区中。
+
+当前状态：**项目骨架已初始化，M1 功能尚未开始实现**。
+
+## 技术栈
+
+- Go 1.27
+- Wails v3.1.0（Linux 使用 GTK4 + WebKitGTK 6.0）
+- Vue 3 + TypeScript + Vite + Pinia
+- xterm.js（后续终端里程碑引入）
+- `golang.org/x/crypto/ssh`、`github.com/pkg/sftp`（后续里程碑引入）
+
+设计与规范：
+
+- [设计文档](docs/design.md)
+- [Go 代码规约](docs/coding-standards.md)
+- [开发环境说明](docs/dev-setup.md)
+- [ADR](docs/adr/)
+
+## 目录结构
+
+```text
+cmd/lalinterm/           # 应用入口，只做参数解析和依赖装配
+internal/app/            # Wails 绑定层
+internal/settings/       # 设置 schema 与默认值
+internal/                # 后续领域模块（vault/auth/hostkey/terminal/...）
+frontend/                # Vue 3 前端
+build/                   # Wails 构建配置与平台资源
+docs/                    # 设计、规约、ADR
+```
+
+## 开发环境
+
+必需组件：
+
+- Go 1.27+
+- Node.js 24+、npm
+- Wails v3.1.0 CLI：`wails3`
+- GTK4、WebKitGTK 6.0、gcc、pkg-config
+- `golangci-lint`、`govulncheck`、`goimports`
+
+安装与验证步骤见 [docs/dev-setup.md](docs/dev-setup.md)。
+
+## 常用命令
+
+```bash
+make build            # wails3 build
+make dev              # wails3 dev
+make fmt              # gofmt + goimports
+make lint             # 格式检查 + go vet + golangci-lint
+make test             # 单元测试
+make test-race        # 竞态测试
+make cover            # internal/... 覆盖率（默认阈值 80%）
+make audit            # govulncheck
+make frontend         # 前端生产构建
+make frontend-lint    # ESLint + Prettier
+make frontend-test    # Vitest
+make verify           # 完整质量门禁
+```
+
+单个命令示例：
+
+```bash
+wails3 build
+go test ./internal/...
+cd frontend && npm run test
+```
+
+## 版本注入
+
+`build/*/Taskfile.yml` 使用 `git describe --tags --always --dirty` 生成版本号，并通过
+`-ldflags "-X main.version=..."` 注入。没有 git 标签时回退为 `dev`。
+
+```bash
+./bin/lalinterm --version
+```
+
+## 质量门禁
+
+任何主要流程的变更必须先有测试，并通过 `make verify`。最低要求：
+
+- `gofmt` / `goimports` 无差异
+- `go vet`、`golangci-lint` 通过
+- 单元测试、竞态测试、随机顺序测试通过
+- `internal/...` 覆盖率 ≥ 80%
+- `govulncheck` 通过
+- 前端 ESLint、Prettier、Vitest、生产构建通过
+
+详细规则见 [docs/coding-standards.md](docs/coding-standards.md)。
+
+## 说明
+
+- v1 不提供恢复密钥、不导入 `~/.ssh/config`、不做会话录制、不做自动更新。
+- 首次创建 vault 时会明确提示：忘记主密码将永久丢失数据。
+- 本项目不会记录终端完整输出、密码、OTP、私钥或 API Key。
