@@ -36,6 +36,8 @@ jobs:
         run: golangci-lint run
       - name: Test
         run: go test -race -shuffle=on -count=1 ./...
+      - name: Stress
+        run: make test-stress
       - name: Vulnerability scan
         run: govulncheck ./...
       - name: Coverage

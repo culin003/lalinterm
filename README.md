@@ -11,6 +11,7 @@ Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目
 - Vue 3 + TypeScript + Vite + Pinia
 - xterm.js（后续终端里程碑引入）
 - `golang.org/x/crypto/ssh`、`github.com/pkg/sftp`（后续里程碑引入）
+- `go.uber.org/goleak`（MIT，测试期 goroutine 泄漏检查）
 
 设计与规范：
 
@@ -50,8 +51,9 @@ make build            # wails3 build
 make dev              # wails3 dev
 make fmt              # gofmt + goimports
 make lint             # 格式检查 + go vet + golangci-lint
-make test             # 单元测试
+make test             # 单元测试（含 goleak 检查）
 make test-race        # 竞态测试
+make test-stress      # 并发/传输压力与内存基准
 make cover            # internal/... 覆盖率（默认阈值 80%）
 make audit            # govulncheck
 make frontend         # 前端生产构建
@@ -84,6 +86,8 @@ cd frontend && npm run test
 - `gofmt` / `goimports` 无差异
 - `go vet`、`golangci-lint` 通过
 - 单元测试、竞态测试、随机顺序测试通过
+- 所有资源在成功、失败、取消、超时路径上安全释放；无界输入、缓冲、队列和缓存均有硬上限
+- 含 goroutine 的包通过 `goleak` 检查；并发/传输模块通过压力测试且内存进入平台期
 - `internal/...` 覆盖率 ≥ 80%
 - `govulncheck` 通过
 - 前端 ESLint、Prettier、Vitest、生产构建通过

@@ -3,7 +3,14 @@ package settings
 import (
 	"errors"
 	"testing"
+
+	"go.uber.org/goleak"
 )
+
+// TestMain fails the package if a test leaves goroutines behind.
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
 
 func TestDefault_ValidWithExpectedValues(t *testing.T) {
 	t.Parallel()

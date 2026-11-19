@@ -8,7 +8,7 @@ GO ?= go
 WAILS ?= wails3
 NPM ?= npm
 
-.PHONY: all fmt fmt-check vet lint test test-race test-shuffle test-integration \
+.PHONY: all fmt fmt-check vet lint test test-race test-shuffle test-stress test-integration \
 	cover audit frontend-install frontend frontend-lint frontend-test \
 	verify build dev clean
 
@@ -47,6 +47,10 @@ test-race:
 
 test-shuffle:
 	$(GO) test -shuffle=on -count=1 ./...
+
+test-stress:
+	$(GO) test -race -count=10 -timeout=15m ./internal/...
+	$(GO) test -run='^$$' -bench=. -benchmem ./internal/...
 
 test-integration:
 	$(GO) test -tags integration -count=1 ./...

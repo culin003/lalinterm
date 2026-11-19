@@ -3,7 +3,14 @@ package app
 import (
 	"runtime"
 	"testing"
+
+	"go.uber.org/goleak"
 )
+
+// TestMain fails the package if a test leaves goroutines behind.
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
 
 func TestService_Info_ReturnsBuildMetadata(t *testing.T) {
 	t.Parallel()
