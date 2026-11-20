@@ -8,6 +8,7 @@ import { Service as AppService } from '@bindings/github.com/cooper/lalinterm/int
 import { Events } from '@wailsio/runtime'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { eventData } from '../lib/wailsEvent'
 import type { Pane } from '../workspace/layout'
 
 const props = defineProps<{
@@ -119,25 +120,25 @@ async function connect(): Promise<void> {
     status.value = 'connected'
 
     unsubscribe?.()
-    unsubscribe = Events.On('terminal:event', (data: unknown) => {
-      const event = data as {
+    unsubscribe = Events.On('terminal:event', (wailsEvent: unknown) => {
+      const data = eventData<{
         pane_id: string
         type: string
         chunk?: { seq: number; data: string }
         text?: string
         err?: string
-      }
-      if (event.pane_id !== props.pane.id || !terminal) return
-      if (event.type === 'terminal.output' && event.chunk) {
-        terminal.write(decodeOutput(event.chunk.data))
-        void AppService.TerminalAck(props.pane.id, event.chunk.seq)
-      } else if (event.type === 'terminal.title' && event.text) {
-        document.title = event.text
-      } else if (event.type === 'terminal.dir' && event.text) {
-        writeLine(`[当前目录] ${event.text}`)
-      } else if (event.type === 'terminal.error' && event.err) {
-        error.value = event.err
-      } else if (event.type === 'terminal.disconnected') {
+      }>(wailsEvent)
+      if (!data || data.pane_id !== props.pane.id || !terminal) return
+      if (data.type === 'terminal.output' && data.chunk) {
+        terminal.write(decodeOutput(data.chunk.data))
+        void AppService.TerminalAck(props.pane.id, data.chunk.seq)
+      } else if (data.type === 'terminal.title' && data.text) {
+        document.title = data.text
+      } else if (data.type === 'terminal.dir' && data.text) {
+        writeLine(`[当前目录] ${data.text}`)
+      } else if (data.type === 'terminal.error' && data.err) {
+        error.value = data.err
+      } else if (data.type === 'terminal.disconnected') {
         status.value = 'disconnected'
         writeLine('\r\n[已断开]')
       }

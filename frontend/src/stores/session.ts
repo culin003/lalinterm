@@ -5,6 +5,8 @@ import { Events } from '@wailsio/runtime'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
+import { eventData } from '../lib/wailsEvent'
+
 export interface AuthPromptView {
   id: string
   kind: string
@@ -28,19 +30,21 @@ export const useSessionStore = defineStore('session', () => {
     if (eventsStarted) return
     eventsStarted = true
 
-    Events.On('auth:prompt', (data: unknown) => {
-      const event = data as { type: string; request?: AuthPromptView }
-      if (event.type === 'prompt.request' && event.request) {
-        prompt.value = event.request
-      } else if (event.type === 'prompt.resolved' || event.type === 'prompt.cancelled') {
-        if (prompt.value?.id === event.request?.id) prompt.value = null
+    Events.On('auth:prompt', (event: unknown) => {
+      const payload = eventData<{ type: string; request?: AuthPromptView }>(event)
+      if (!payload) return
+      if (payload.type === 'prompt.request' && payload.request) {
+        prompt.value = payload.request
+      } else if (payload.type === 'prompt.resolved' || payload.type === 'prompt.cancelled') {
+        if (prompt.value?.id === payload.request?.id) prompt.value = null
       }
     })
 
-    Events.On('connection:event', (data: unknown) => {
-      const event = data as { status?: string }
-      if (event.status === 'connected') connected.value = true
-      if (event.status === 'disconnected') connected.value = false
+    Events.On('connection:event', (event: unknown) => {
+      const payload = eventData<{ status?: string }>(event)
+      if (!payload) return
+      if (payload.status === 'connected') connected.value = true
+      if (payload.status === 'disconnected') connected.value = false
     })
   }
 
