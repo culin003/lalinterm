@@ -7,6 +7,7 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"unicode"
 )
 
 // CurrentVersion is the settings schema version written to settings.json.
@@ -104,6 +105,19 @@ func (s Settings) Validate() error {
 	}
 	if s.Behavior.AutoLockMinutes < 0 {
 		return fmt.Errorf("%w: got %d", ErrInvalidAutoLock, s.Behavior.AutoLockMinutes)
+	}
+	if len(s.Keybindings) > maxKeybindings {
+		return fmt.Errorf("%w: too many entries", ErrInvalidBinding)
+	}
+	for key, binding := range s.Keybindings {
+		if len(key) == 0 || len(key) > maxBindingKey || len(binding) > maxBindingVal {
+			return fmt.Errorf("%w: invalid length", ErrInvalidBinding)
+		}
+		for _, r := range key + binding {
+			if unicode.IsControl(r) {
+				return fmt.Errorf("%w: control characters", ErrInvalidBinding)
+			}
+		}
 	}
 	return nil
 }

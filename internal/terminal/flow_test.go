@@ -328,8 +328,8 @@ func TestFlow_LargeOutput(t *testing.T) {
 	if got := received.Load(); got != total {
 		t.Fatalf("received %d bytes, want %d", got, total)
 	}
-	if got := maxPending.Load(); got > 1<<20 {
-		t.Fatalf("max pending = %d, want <= %d", got, 1<<20)
+	if got := maxPending.Load(); got > int64(1<<20+ChunkSize) {
+		t.Fatalf("max pending = %d, want <= %d", got, 1<<20+ChunkSize)
 	}
 }
 

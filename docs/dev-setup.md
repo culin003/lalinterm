@@ -284,9 +284,10 @@ v2 CLI 已从 `~/go/bin` 移除，避免误用。旧 v2 项目不能直接用 `w
 8. 已实现 `internal/auth`：加密凭据存储、单对话框提示队列（取消/超时/排队）、密码/私钥/agent/keyboard-interactive 认证方法；
 9. 已实现 `internal/hostkey`：OpenSSH 格式 known_hosts、原子写入、TOFU 首次确认、变更告警与严格模式、同主机并发去重、导入与指纹展示；
 10. 已实现 `internal/connection`：按目标+跳板链复用连接组、最少活跃数选路、channel 失败扩容、keepalive 连续失败摘除、重连与状态事件、全局组/连接上限；
-11. 已实现 `internal/terminal`：真 PTY、16ms/64KB 分块 seq/ack、4MB 背压、断线前排空、OSC 0/2/7/8/52 清洗、10,000 行滚动缓冲与 10MB 流式测试。
+11. 已实现 `internal/terminal`：真 PTY、16ms/64KB 分块 seq/ack、4MB 背压、断线前排空、OSC 0/2/7/8/52 清洗、10,000 行滚动缓冲与 10MB 流式测试；
+12. 已补齐 `internal/settings`：版本化 JSON、默认值、校验、迁移、损坏备份回退、原子写入与有界键位映射。
 
-下一步补齐 M1 的 Settings 骨架并执行最终验收：
+M1 已完成；下一步进入 M2（多 tab、分屏、布局恢复与重连体验）：
 
 - 每个主要流程先写测试，通过质量门禁后再进入下一步；
 - 安全关键包覆盖率不低于 90%；
