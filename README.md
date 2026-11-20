@@ -2,7 +2,7 @@
 
 Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目标是把终端会话、SFTP、跳板、隧道、批量操作和 AI 辅助整合到一个工作区中。
 
-当前状态：**M1–M7 已完成；下一步进入 M8（打包、签名与文档收尾）**。
+当前状态：**全部里程碑（M1–M8）已实现并通过质量门禁**。
 
 ## 技术栈
 
@@ -92,6 +92,14 @@ cd frontend && npm run test
 ```bash
 ./bin/lalinterm --version
 ```
+
+## 打包与签名
+
+- Linux 优先：GTK4 + WebKitGTK 6.0；`wails3 build` 默认产出 `bin/lalinterm`。
+- `gtk3` 构建标签仅作为旧系统回退，不作为默认配置。
+- 版本号由 `git describe` 注入，`./bin/lalinterm --version` 可校验。
+- 正式发布包需在 CI 中完成 GPG/代码签名；私钥不进入仓库，仅通过 CI secret 提供。
+- v1 不包含自动更新；用户手动下载新版本。
 
 ## 质量门禁
 
