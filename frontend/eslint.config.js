@@ -15,6 +15,10 @@ export default tseslint.config(
         parser: tseslint.parser,
       },
     },
+    rules: {
+      // TypeScript (not ESLint) resolves globals such as window and DOM types.
+      'no-undef': 'off',
+    },
   },
   prettier,
   {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -40,7 +41,14 @@ func runMain(args []string) int {
 }
 
 func run() error {
-	service := app.NewService(version)
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		configDir = "."
+	}
+	service := app.NewServiceWithOptions(app.ServiceOptions{
+		Version:   version,
+		ConfigDir: filepath.Join(configDir, "lalinterm"),
+	})
 
 	wailsApp := application.New(application.Options{
 		Name:        "lalinterm",

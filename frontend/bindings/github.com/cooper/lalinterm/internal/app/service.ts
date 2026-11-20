@@ -12,6 +12,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as workspace$0 from "../workspace/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 /**
@@ -19,4 +23,19 @@ import * as $models from "./models.js";
  */
 export function Info(): $CancellablePromise<$models.Info> {
     return $Call.ByID(2477220626);
+}
+
+/**
+ * WorkspaceLoad restores the saved layout. Panes are marked disconnected
+ * because no SSH session survives an application restart.
+ */
+export function WorkspaceLoad(): $CancellablePromise<workspace$0.Workspace> {
+    return $Call.ByID(1101375451);
+}
+
+/**
+ * WorkspaceSave persists a layout snapshot.
+ */
+export function WorkspaceSave(value: workspace$0.Workspace): $CancellablePromise<void> {
+    return $Call.ByID(3543740534, value);
 }

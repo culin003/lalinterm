@@ -1,15 +1,90 @@
 package app
 
 import (
+	"path/filepath"
 	"runtime"
 	"testing"
 
 	"go.uber.org/goleak"
+
+	"github.com/cooper/lalinterm/internal/workspace"
 )
 
 // TestMain fails the package if a test leaves goroutines behind.
 func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
+}
+
+func TestService_WorkspacePersistence(t *testing.T) {
+	t.Parallel()
+
+	configDir := filepath.Join(t.TempDir(), "config")
+	service := NewServiceWithOptions(ServiceOptions{Version: "v1", ConfigDir: configDir})
+
+	loaded, err := service.WorkspaceLoad()
+	if err != nil {
+		t.Fatalf("WorkspaceLoad() error = %v", err)
+	}
+	if len(loaded.Tabs) != 0 {
+		t.Fatalf("WorkspaceLoad() = %+v", loaded)
+	}
+
+	tab, err := loaded.AddTab("prod", "host-1")
+	if err != nil {
+		t.Fatalf("AddTab() error = %v", err)
+	}
+	if err := service.WorkspaceSave(loaded); err != nil {
+		t.Fatalf("WorkspaceSave() error = %v", err)
+	}
+
+	restored, err := service.WorkspaceLoad()
+	if err != nil {
+		t.Fatalf("WorkspaceLoad() error = %v", err)
+	}
+	if len(restored.Tabs) != 1 || restored.Tabs[0].ID != tab.ID {
+		t.Fatalf("restored = %+v", restored)
+	}
+	ids, err := restored.PaneIDs(tab.ID)
+	if err != nil {
+		t.Fatalf("PaneIDs() error = %v", err)
+	}
+	for _, id := range ids {
+		node, ok := findPaneForTest(restored.Tabs[0].Layout, id)
+		if !ok || !node.Disconnected {
+			t.Fatalf("pane %s should be disconnected after restart", id)
+		}
+	}
+
+	invalid := workspace.New()
+	invalid.Version = 99
+	if err := service.WorkspaceSave(invalid); err == nil {
+		t.Fatal("WorkspaceSave(invalid) error = nil")
+	}
+}
+
+func findPaneForTest(node workspace.LayoutNode, id string) (*workspace.Pane, bool) {
+	if node.Pane != nil {
+		return node.Pane, node.Pane.ID == id
+	}
+	for _, child := range node.Children {
+		if pane, ok := findPaneForTest(child, id); ok {
+			return pane, true
+		}
+	}
+	return nil, false
+}
+
+func TestService_WorkspaceWithoutConfigDir(t *testing.T) {
+	t.Parallel()
+
+	service := NewService("v1")
+	loaded, err := service.WorkspaceLoad()
+	if err != nil || len(loaded.Tabs) != 0 {
+		t.Fatalf("WorkspaceLoad() = %+v, %v", loaded, err)
+	}
+	if err := service.WorkspaceSave(loaded); err != nil {
+		t.Fatalf("WorkspaceSave() error = %v", err)
+	}
 }
 
 func TestService_Info_ReturnsBuildMetadata(t *testing.T) {
