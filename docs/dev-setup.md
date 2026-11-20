@@ -289,9 +289,10 @@ v2 CLI 已从 `~/go/bin` 移除，避免误用。旧 v2 项目不能直接用 `w
 13. 已完成 M2：Go `internal/workspace` 布局模型/持久化与 Wails 绑定、前端多标签/分屏拖拽/溢出菜单/重命名/搜索/断线重连提示、10 标签 × 4 窗格持久化测试；
 14. 已完成 M3：`internal/sftp` 有界目录列表、分块递归传输（并发 3、限速进度、取消、冲突策略、原子改名）、远程编辑缓存与冲突检测，前端 SFTP 双栏/虚拟列表/传输队列；
 15. 已完成 M4：`internal/connection` 跳板链与每跳独立配置、`internal/tunnel` local/remote/SOCKS5 三种转发、端口冲突提示、暴露二次确认、断线重建与流量统计；
-16. 已完成 M5：`internal/policy` 集中安全策略（广播保护、危险命令、AI 审批、隧道暴露、编辑冲突）与 `internal/broadcast` 广播武装/IME 与粘贴保护、一次性命令并发上限/超时/输出截断/失败过滤/CSV/JSON 导出。
+16. 已完成 M5：`internal/policy` 集中安全策略（广播保护、危险命令、AI 审批、隧道暴露、编辑冲突）与 `internal/broadcast` 广播武装/IME 与粘贴保护、一次性命令并发上限/超时/输出截断/失败过滤/CSV/JSON 导出；
+17. 已完成 M6：`internal/audit` 脱敏轮转审计、`internal/agent` MCP 工具注册表/限流/token 与 socket 校验/NDJSON 服务、`internal/ai` 流式编排/工具审批/上下文截断/注入防护，前端 AI 面板与审批交互。
 
-下一步进入 M6（AI 面板、MCP、审批策略与审计）：
+下一步进入 M6.5（fuzz、性能、断网/休眠与依赖扫描加固）：
 
 - 每个主要流程先写测试，通过质量门禁后再进入下一步；
 - 安全关键包覆盖率不低于 90%；

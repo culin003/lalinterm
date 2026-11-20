@@ -544,3 +544,76 @@ button {
     transition-duration: 0.01ms !important;
   }
 }
+
+.ai-panel {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.ai-stream {
+  min-height: 0;
+  flex: 1;
+  padding: 12px 16px;
+  overflow: auto;
+}
+
+.ai-event {
+  display: flex;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.ai-event__type {
+  min-width: 90px;
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.ai-event__text {
+  white-space: pre-wrap;
+}
+
+.ai-event--error .ai-event__text {
+  color: var(--danger);
+}
+
+.ai-approvals {
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.ai-approval {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 0;
+}
+
+.ai-approval button,
+.ai-compose button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-raised);
+  cursor: pointer;
+}
+
+.ai-compose {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.ai-compose input {
+  min-width: 0;
+  flex: 1;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
