@@ -8,7 +8,7 @@ import SftpPanel from './components/SftpPanel.vue'
 import WorkspaceView from './components/WorkspaceView.vue'
 import VaultGate from './components/VaultGate.vue'
 import { useAppStore } from './stores/app'
-import { useSessionStore } from './stores/session'
+import { promptAnswers, useSessionStore } from './stores/session'
 import { useWorkspaceStore } from './stores/workspace'
 
 const app = useAppStore()
@@ -31,7 +31,7 @@ async function loadWorkspace(): Promise<void> {
 function confirmPrompt(accepted: boolean): void {
   const current = session.prompt
   if (!current) return
-  const values = current.prompts.map((item) => answers.value[current.id + ':' + item.text] ?? '')
+  const values = promptAnswers(current, answers.value)
   void session.respondPrompt(accepted, values)
   answers.value = {}
 }

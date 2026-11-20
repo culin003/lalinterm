@@ -13,7 +13,11 @@ export interface AuthPromptView {
   title: string
   message: string
   host: string
-  prompts: Array<{ text: string; echo: boolean }>
+  prompts?: Array<{ text: string; echo: boolean }>
+}
+
+export function promptAnswers(prompt: AuthPromptView, values: Record<string, string>): string[] {
+  return (prompt.prompts ?? []).map((item) => values[prompt.id + ':' + item.text] ?? '')
 }
 
 export const useSessionStore = defineStore('session', () => {
