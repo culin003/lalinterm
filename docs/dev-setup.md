@@ -282,9 +282,10 @@ v2 CLI 已从 `~/go/bin` 移除，避免误用。旧 v2 项目不能直接用 `w
 6. 已实现 `internal/vault`：Argon2id + XChaCha20-Poly1305、原子写入与 `.bak`、损坏回退、密码修改、可选钥匙串和失败锁定；
 7. 已实现 `internal/host`：主机 CRUD、默认值、字段校验、标签/分组搜索、并发安全与加密持久化；
 8. 已实现 `internal/auth`：加密凭据存储、单对话框提示队列（取消/超时/排队）、密码/私钥/agent/keyboard-interactive 认证方法；
-9. 已实现 `internal/hostkey`：OpenSSH 格式 known_hosts、原子写入、TOFU 首次确认、变更告警与严格模式、同主机并发去重、导入与指纹展示。
+9. 已实现 `internal/hostkey`：OpenSSH 格式 known_hosts、原子写入、TOFU 首次确认、变更告警与严格模式、同主机并发去重、导入与指纹展示；
+10. 已实现 `internal/connection`：按目标+跳板链复用连接组、最少活跃数选路、channel 失败扩容、keepalive 连续失败摘除、重连与状态事件、全局组/连接上限。
 
-下一步按 M1 实现连接组和单终端流控：
+下一步按 M1 实现单终端流控：
 
 - 每个主要流程先写测试，通过质量门禁后再进入下一步；
 - 安全关键包覆盖率不低于 90%；
