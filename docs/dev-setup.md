@@ -278,9 +278,10 @@ v2 CLI 已从 `~/go/bin` 移除，避免误用。旧 v2 项目不能直接用 `w
 2. 已初始化 Wails v3 + Vue 3 + TypeScript + Pinia 前端；
 3. 已添加 `Makefile`、`.golangci.yml`、`.editorconfig`、`.gitignore`、CI 工作流；
 4. 已添加 Go 单元测试、前端 Vitest 测试，并验证 `make verify` 通过；
-5. 已添加 ADR：`docs/adr/0001-wails-v3-gtk4.md`。
+5. 已添加 ADR：`docs/adr/0001-wails-v3-gtk4.md`；
+6. 已实现 `internal/vault`：Argon2id + XChaCha20-Poly1305、原子写入与 `.bak`、损坏回退、密码修改、可选钥匙串和失败锁定。
 
-下一步按 M1 实现 Vault、主机管理、Auth/PromptBroker、HostKey、连接组和单终端流控：
+下一步按 M1 实现主机管理、Auth/PromptBroker、HostKey、连接组和单终端流控：
 
 - 每个主要流程先写测试，通过质量门禁后再进入下一步；
 - 安全关键包覆盖率不低于 90%；

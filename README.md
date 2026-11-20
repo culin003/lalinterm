@@ -2,7 +2,7 @@
 
 Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目标是把终端会话、SFTP、跳板、隧道、批量操作和 AI 辅助整合到一个工作区中。
 
-当前状态：**项目骨架已初始化，M1 功能尚未开始实现**。
+当前状态：**项目骨架与 M1 的 Vault 模块已完成；下一步实现主机管理**。
 
 ## 技术栈
 
@@ -26,7 +26,8 @@ Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目
 cmd/lalinterm/           # 应用入口，只做参数解析和依赖装配
 internal/app/            # Wails 绑定层
 internal/settings/       # 设置 schema 与默认值
-internal/                # 后续领域模块（vault/auth/hostkey/terminal/...）
+internal/vault/          # 主密码加密的文档存储、钥匙串与损坏恢复
+internal/                # 后续领域模块（auth/hostkey/terminal/...）
 frontend/                # Vue 3 前端
 build/                   # Wails 构建配置与平台资源
 docs/                    # 设计、规约、ADR
