@@ -7,5 +7,7 @@ export {
 };
 
 export type {
-    Info
+    HostInput,
+    Info,
+    VaultState
 } from "./models.js";

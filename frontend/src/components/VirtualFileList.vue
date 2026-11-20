@@ -7,6 +7,8 @@ const props = defineProps<{
   entries: FileRow[]
 }>()
 
+const emit = defineEmits<{ open: [entry: FileRow] }>()
+
 const ROW_HEIGHT = 24
 const scrollTop = ref(0)
 const viewport = ref(480)
@@ -36,6 +38,7 @@ function onScroll(event: Event): void {
         :key="row.entry.name"
         class="file-row"
         :style="{ position: 'absolute', top: `${row.top}px`, height: `${ROW_HEIGHT}px` }"
+        @dblclick="emit('open', row.entry)"
       >
         <span class="file-row__name"
           >{{ row.entry.is_dir ? '📁' : '📄' }} {{ row.entry.name }}</span

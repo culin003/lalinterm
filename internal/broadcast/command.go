@@ -121,6 +121,11 @@ func RunCommands(ctx context.Context, targets []Target, command string, opts Com
 
 func runOne(ctx context.Context, target Target, command string, opts CommandOptions) Result {
 	result := Result{TargetID: target.ID, HostID: target.HostID}
+	if err := ctx.Err(); err != nil {
+		result.Skipped = true
+		result.Error = err.Error()
+		return result
+	}
 	if !opts.Policy.CanBroadcast(target.Protected) {
 		result.Skipped = true
 		result.Error = "protected host"

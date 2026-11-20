@@ -1,25 +1,60 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { Service as AppService } from '@bindings/github.com/cooper/lalinterm/internal/app'
+import type { Entry } from '@bindings/github.com/cooper/lalinterm/internal/sftp'
+import { computed, onMounted, ref } from 'vue'
 
-import { useTransferStore } from '../stores/transfers'
 import type { FileRow } from '../sftp/virtual'
+import { useSessionStore } from '../stores/session'
 import VirtualFileList from './VirtualFileList.vue'
 
-const transfers = useTransferStore()
-const localEntries = ref<FileRow[]>([])
-const remoteEntries = ref<FileRow[]>([])
-const notice = ref('')
+const session = useSessionStore()
+const hostID = ref('')
+const path = ref('')
+const entries = ref<FileRow[]>([])
+const error = ref('')
 
-const busy = computed(() =>
-  transfers.items.some((item) => item.status === 'queued' || item.status === 'running'),
-)
+const hosts = computed(() => session.hosts)
 
-function simulate(): void {
-  notice.value = '尚未连接 SSH 主机；当前展示传输队列与虚拟列表界面。'
+onMounted(() => {
+  if (!hostID.value && hosts.value.length) hostID.value = hosts.value[0]?.id ?? ''
+  void refresh()
+})
+
+async function refresh(): Promise<void> {
+  error.value = ''
+  if (!hostID.value) {
+    entries.value = []
+    return
+  }
+  try {
+    const result = (await AppService.SftpList(hostID.value, path.value)) ?? []
+    entries.value = result.map((entry: Entry) => ({
+      name: entry.name,
+      size: entry.size,
+      is_dir: entry.is_dir,
+      mode: '',
+    }))
+    if (!path.value && result.length) {
+      const first = result[0]
+      if (first?.path) path.value = first.path.split('/').slice(0, -1).join('/') || '/'
+    }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause)
+  }
 }
 
-function enqueueDemo(): void {
-  notice.value = '需要先连接主机才能开始传输。'
+function openRow(row: FileRow): void {
+  if (!row.is_dir) return
+  const base = path.value.replace(/\/$/, '')
+  path.value = `${base}/${row.name}`
+  void refresh()
+}
+
+function up(): void {
+  const parts = path.value.split('/').filter(Boolean)
+  parts.pop()
+  path.value = '/' + parts.join('/')
+  void refresh()
 }
 </script>
 
@@ -27,41 +62,34 @@ function enqueueDemo(): void {
   <section class="sftp-panel">
     <header class="workspace__header">
       <h1>SFTP 文件管理</h1>
-      <span class="badge">M3 · 双栏 / 虚拟列表 / 传输队列</span>
-      <button type="button" class="primary-button" @click="simulate">连接状态</button>
+      <span class="badge">{{ entries.length }} 项</span>
     </header>
 
-    <p v-if="notice" class="workspace-message muted" role="status">{{ notice }}</p>
+    <div class="sftp-toolbar">
+      <select v-model="hostID" @change="refresh">
+        <option value="">选择主机</option>
+        <option v-for="host in hosts" :key="host.id" :value="host.id">{{ host.name }}</option>
+      </select>
+      <input v-model="path" placeholder="远端目录（留空为主目录）" @keydown.enter="refresh" />
+      <button type="button" @click="refresh">刷新</button>
+      <button type="button" @click="up">上一级</button>
+    </div>
+
+    <p v-if="error" class="workspace-message error" role="alert">{{ error }}</p>
 
     <div class="sftp-panes">
       <section class="sftp-pane">
-        <header>本地</header>
-        <VirtualFileList :entries="localEntries" />
+        <header>远端目录</header>
+        <VirtualFileList :entries="entries" @open="openRow" />
       </section>
       <section class="sftp-pane">
-        <header>远端</header>
-        <VirtualFileList :entries="remoteEntries" />
+        <header>详情</header>
+        <p class="muted">双击目录进入；传输队列可在下方查看。</p>
       </section>
     </div>
 
     <div class="transfer-actions">
-      <button type="button" :disabled="busy" @click="enqueueDemo()">下载选中项</button>
-      <button type="button" :disabled="busy" @click="enqueueDemo()">上传选中项</button>
-      <button type="button" @click="transfers.clearCompleted()">清除已完成</button>
-    </div>
-
-    <div class="transfer-queue">
-      <p v-if="transfers.items.length === 0" class="muted">传输队列为空（并发上限 3）。</p>
-      <div v-for="item in transfers.items" :key="item.id" class="transfer-item">
-        <span>{{ item.name }}</span>
-        <span class="transfer-item__status">{{ item.status }}</span>
-        <div class="transfer-item__bar">
-          <div
-            :style="{ width: `${item.total ? Math.round((item.bytes / item.total) * 100) : 0}%` }"
-          ></div>
-        </div>
-        <button type="button" @click="transfers.cancel(item.id)">取消</button>
-      </div>
+      <button type="button" @click="refresh">重新载入</button>
     </div>
   </section>
 </template>

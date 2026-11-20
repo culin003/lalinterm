@@ -67,8 +67,8 @@ type Flow struct {
 	publisher  func(Chunk)
 	onPause    func(bool)
 
-	sendMu sync.Mutex
-	mu     sync.Mutex
+	publishMu sync.Mutex
+	mu        sync.Mutex
 
 	buf        []byte
 	pending    []pendingChunk
@@ -218,8 +218,8 @@ func (f *Flow) Write(data []byte) (int, error) {
 // Flush publishes buffered output immediately, even if the coalescing window
 // has not elapsed.
 func (f *Flow) Flush() error {
-	f.sendMu.Lock()
-	defer f.sendMu.Unlock()
+	f.publishMu.Lock()
+	defer f.publishMu.Unlock()
 
 	f.mu.Lock()
 	if len(f.buf) == 0 || f.closed {
@@ -240,11 +240,13 @@ func (f *Flow) Flush() error {
 	}
 	f.mu.Unlock()
 
-	if f.publisher != nil {
-		f.publisher(Chunk{Seq: seq, Data: data})
-	}
+	// Signal backpressure before publishing so a synchronous Ack from the
+	// publisher can lift it immediately without being overwritten.
 	if pause && f.onPause != nil {
 		f.onPause(true)
+	}
+	if f.publisher != nil {
+		f.publisher(Chunk{Seq: seq, Data: data})
 	}
 
 	return nil
@@ -253,9 +255,6 @@ func (f *Flow) Flush() error {
 // Ack confirms all chunks up to and including seq. Pending bytes are then
 // released and backpressure is lifted below the low watermark.
 func (f *Flow) Ack(seq uint64) error {
-	f.sendMu.Lock()
-	defer f.sendMu.Unlock()
-
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()

@@ -2,17 +2,39 @@
 import { onMounted, ref } from 'vue'
 
 import AiPanel from './components/AiPanel.vue'
+import HostsView from './components/HostsView.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
 import SftpPanel from './components/SftpPanel.vue'
 import WorkspaceView from './components/WorkspaceView.vue'
+import VaultGate from './components/VaultGate.vue'
 import { useAppStore } from './stores/app'
+import { useSessionStore } from './stores/session'
+import { useWorkspaceStore } from './stores/workspace'
 
 const app = useAppStore()
-const view = ref<'terminal' | 'sftp' | 'ai' | 'settings'>('terminal')
+const session = useSessionStore()
+const view = ref<'terminal' | 'hosts' | 'sftp' | 'ai' | 'settings'>('terminal')
 
-onMounted(() => {
-  void app.loadInfo()
+const answers = ref<Record<string, string>>({})
+
+onMounted(async () => {
+  session.startEvents()
+  await app.loadInfo()
+  await session.loadState()
+  await loadWorkspace()
 })
+
+async function loadWorkspace(): Promise<void> {
+  await useWorkspaceStore().load()
+}
+
+function confirmPrompt(accepted: boolean): void {
+  const current = session.prompt
+  if (!current) return
+  const values = current.prompts.map((item) => answers.value[current.id + ':' + item.text] ?? '')
+  void session.respondPrompt(accepted, values)
+  answers.value = {}
+}
 </script>
 
 <template>
@@ -24,6 +46,14 @@ onMounted(() => {
       </div>
 
       <nav class="nav" aria-label="功能">
+        <button
+          class="nav__item"
+          :class="{ 'nav__item--active': view === 'hosts' }"
+          type="button"
+          @click="view = 'hosts'"
+        >
+          主机
+        </button>
         <button
           class="nav__item"
           :class="{ 'nav__item--active': view === 'terminal' }"
@@ -56,8 +86,6 @@ onMounted(() => {
         >
           设置
         </button>
-        <button class="nav__item" type="button" disabled>主机</button>
-        <button class="nav__item" type="button" disabled>隧道</button>
       </nav>
 
       <div class="sidebar__footer">
@@ -67,10 +95,32 @@ onMounted(() => {
     </aside>
 
     <main class="workspace">
-      <WorkspaceView v-if="view === 'terminal'" />
-      <SftpPanel v-else-if="view === 'sftp'" />
-      <AiPanel v-else-if="view === 'ai'" />
-      <SettingsPanel v-else />
+      <VaultGate v-if="!session.state?.unlocked" />
+      <template v-else>
+        <HostsView v-if="view === 'hosts'" @connected="view = 'terminal'" />
+        <WorkspaceView v-else-if="view === 'terminal'" />
+        <SftpPanel v-else-if="view === 'sftp'" />
+        <AiPanel v-else-if="view === 'ai'" />
+        <SettingsPanel v-else />
+      </template>
     </main>
+
+    <div v-if="session.prompt" class="prompt-overlay" role="dialog" aria-modal="true">
+      <div class="prompt-card">
+        <h2>{{ session.prompt.title || '确认操作' }}</h2>
+        <p>{{ session.prompt.message }}</p>
+        <label v-for="item in session.prompt.prompts" :key="item.text">
+          {{ item.text }}
+          <input
+            v-model="answers[session.prompt.id + ':' + item.text]"
+            :type="item.echo ? 'text' : 'password'"
+          />
+        </label>
+        <div class="prompt-actions">
+          <button type="button" @click="confirmPrompt(false)">拒绝</button>
+          <button type="button" class="primary-button" @click="confirmPrompt(true)">确认</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

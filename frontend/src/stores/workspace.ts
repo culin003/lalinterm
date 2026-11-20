@@ -90,12 +90,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     scheduleSave()
   }
 
-  function createTab(title: string, hostId: string): void {
+  function createTab(title: string, hostId: string): Tab | null {
     try {
       const next = addTab(workspace.value, title, hostId)
       apply(next.workspace)
+      return next.tab
     } catch (cause) {
       handleError(cause)
+      return null
     }
   }
 

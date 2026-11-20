@@ -2,7 +2,7 @@
 
 Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目标是把终端会话、SFTP、跳板、隧道、批量操作和 AI 辅助整合到一个工作区中。
 
-当前状态：**全部里程碑（M1–M8）已实现并通过质量门禁**。
+当前状态：**后端模块已接入 Wails 桌面应用，可完成解锁、主机管理、SSH 终端与 SFTP 浏览**。
 
 ## 技术栈
 
@@ -91,6 +91,22 @@ cd frontend && npm run test
 
 ```bash
 ./bin/lalinterm --version
+```
+
+## 基本使用
+
+1. 启动应用后首次创建主密码（用于加密本地 vault）。
+2. 在“主机”页填写地址、端口、用户名与密码并保存。
+3. 点击主机的“连接”：应用会建立 SSH 连接，首次连接需确认 host key 指纹。
+4. 在“终端”页输入命令，输出通过 seq/ack 流控显示；关闭窗格会释放会话。
+5. 在“SFTP”页选择主机即可浏览远端目录（双击目录进入）。
+
+可选的真实 SSH 冒烟测试（不写入仓库凭据）：
+
+```bash
+LALINTERM_LIVE_SSH=1 LALINTERM_SSH_ADDR=host:port \
+LALINTERM_SSH_USER=user LALINTERM_SSH_PASSWORD=pass \
+go test -run TestLiveSSH ./internal/app
 ```
 
 ## 打包与签名

@@ -4,6 +4,8 @@ import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
+import { Service as AppService } from '@bindings/github.com/cooper/lalinterm/internal/app'
+import { Events } from '@wailsio/runtime'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { Pane } from '../workspace/layout'
@@ -21,10 +23,36 @@ const emit = defineEmits<{
 
 const host = ref<HTMLDivElement | null>(null)
 const query = ref('')
+const status = ref<'idle' | 'connecting' | 'connected' | 'disconnected'>(
+  props.pane.disconnected ? 'disconnected' : 'idle',
+)
+const error = ref('')
 
 let terminal: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let searchAddon: SearchAddon | null = null
+let dataDisposable: { dispose(): void } | null = null
+let unsubscribe: (() => void) | null = null
+let observer: ResizeObserver | null = null
+let resizeTimer: ReturnType<typeof setTimeout> | null = null
+
+function encodeInput(value: string): string {
+  const bytes = new TextEncoder().encode(value)
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
+}
+
+function decodeOutput(value: string): Uint8Array {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+function writeLine(text: string): void {
+  terminal?.writeln(text)
+}
 
 onMounted(() => {
   terminal = new Terminal({
@@ -33,7 +61,6 @@ onMounted(() => {
     lineHeight: 1.35,
     scrollback: 1000,
     cursorBlink: true,
-    disableStdin: props.pane.disconnected === true,
     theme: {
       background: '#0f1117',
       foreground: '#e7eaf3',
@@ -50,9 +77,7 @@ onMounted(() => {
     new WebLinksAddon((event, uri) => {
       if (!/^https?:\/\//i.test(uri)) return
       event.preventDefault()
-      if (window.confirm(`打开链接？\n${uri}`)) {
-        window.open(uri, '_blank', 'noopener,noreferrer')
-      }
+      if (window.confirm(`打开链接？\n${uri}`)) window.open(uri, '_blank', 'noopener,noreferrer')
     }),
   )
 
@@ -60,28 +85,100 @@ onMounted(() => {
     terminal.open(host.value)
     fitAddon.fit()
   }
-  terminal.writeln(
-    props.pane.disconnected === true
-      ? '[已断开] 点击“重新连接”恢复会话。'
-      : `[终端 ${props.pane.title || props.pane.id}] 尚未连接 SSH 会话。`,
-  )
+
+  observer = new ResizeObserver(() => {
+    if (!terminal || !fitAddon) return
+    fitAddon.fit()
+    if (resizeTimer) clearTimeout(resizeTimer)
+    resizeTimer = setTimeout(() => {
+      if (status.value === 'connected') {
+        void AppService.TerminalResize(props.pane.id, terminal!.rows, terminal!.cols)
+      }
+    }, 120)
+  })
+  if (host.value) observer.observe(host.value)
+
+  if (props.pane.host_id && !props.pane.disconnected) {
+    void connect()
+  } else {
+    writeLine(props.pane.disconnected ? '[已断开] 点击“重新连接”恢复会话。' : '[尚未连接主机]')
+  }
+})
+
+async function connect(): Promise<void> {
+  if (!terminal || !props.pane.host_id || status.value === 'connecting') return
+  status.value = 'connecting'
+  error.value = ''
+  try {
+    await AppService.TerminalConnect(
+      props.pane.id,
+      props.pane.host_id,
+      terminal.rows,
+      terminal.cols,
+    )
+    status.value = 'connected'
+
+    unsubscribe?.()
+    unsubscribe = Events.On('terminal:event', (data: unknown) => {
+      const event = data as {
+        pane_id: string
+        type: string
+        chunk?: { seq: number; data: string }
+        text?: string
+        err?: string
+      }
+      if (event.pane_id !== props.pane.id || !terminal) return
+      if (event.type === 'terminal.output' && event.chunk) {
+        terminal.write(decodeOutput(event.chunk.data))
+        void AppService.TerminalAck(props.pane.id, event.chunk.seq)
+      } else if (event.type === 'terminal.title' && event.text) {
+        document.title = event.text
+      } else if (event.type === 'terminal.dir' && event.text) {
+        writeLine(`[当前目录] ${event.text}`)
+      } else if (event.type === 'terminal.error' && event.err) {
+        error.value = event.err
+      } else if (event.type === 'terminal.disconnected') {
+        status.value = 'disconnected'
+        writeLine('\r\n[已断开]')
+      }
+    })
+
+    dataDisposable?.dispose()
+    dataDisposable = terminal.onData((data) => {
+      void AppService.TerminalInput(props.pane.id, encodeInput(data)).catch((cause: unknown) => {
+        error.value = cause instanceof Error ? cause.message : String(cause)
+      })
+    })
+  } catch (cause) {
+    status.value = 'disconnected'
+    error.value = cause instanceof Error ? cause.message : String(cause)
+    writeLine(`[连接失败] ${error.value}`)
+  }
+}
+
+function disconnect(): void {
+  unsubscribe?.()
+  unsubscribe = null
+  dataDisposable?.dispose()
+  dataDisposable = null
+  void AppService.TerminalDisconnect(props.pane.id)
+  status.value = 'disconnected'
+}
+
+onBeforeUnmount(() => {
+  if (status.value === 'connected') disconnect()
+  observer?.disconnect()
+  if (resizeTimer) clearTimeout(resizeTimer)
+  terminal?.dispose()
+  terminal = null
 })
 
 watch(
   () => props.pane.disconnected,
-  (disconnected) => {
-    if (!terminal) return
-    terminal.options.disableStdin = disconnected === true
-    terminal.writeln(disconnected === true ? '\r\n[已断开]' : '\r\n[已重新连接]')
+  (value) => {
+    if (value && status.value === 'connected') disconnect()
   },
 )
-
-onBeforeUnmount(() => {
-  terminal?.dispose()
-  terminal = null
-  fitAddon = null
-  searchAddon = null
-})
 
 function findNext(): void {
   if (query.value && searchAddon) searchAddon.findNext(query.value)
@@ -96,18 +193,19 @@ function findPrevious(): void {
   <section class="terminal-pane" :aria-label="pane.title || '终端'">
     <header class="pane-toolbar">
       <span class="pane-title">{{ pane.title || '终端' }}</span>
-      <span v-if="pane.disconnected" class="pane-status pane-status--offline">已断开</span>
+      <span class="pane-status" :class="`pane-status--${status}`">{{ status }}</span>
       <div class="pane-actions">
         <button type="button" title="水平分屏" @click="emit('split', 'horizontal')">⇔</button>
         <button type="button" title="垂直分屏" @click="emit('split', 'vertical')">⇕</button>
         <button
-          v-if="pane.disconnected"
+          v-if="pane.host_id && status !== 'connected'"
           type="button"
           class="pane-reconnect"
-          @click="emit('reconnect')"
+          @click="connect"
         >
-          重新连接
+          连接
         </button>
+        <button v-if="status === 'connected'" type="button" @click="disconnect">断开</button>
         <button type="button" title="关闭窗格" @click="emit('close')">×</button>
       </div>
     </header>
@@ -118,6 +216,7 @@ function findPrevious(): void {
       <button type="button" @click="findNext">下一个</button>
     </div>
 
+    <p v-if="error" class="pane-error" role="alert">{{ error }}</p>
     <div ref="host" class="terminal-host"></div>
   </section>
 </template>

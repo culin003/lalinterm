@@ -12,7 +12,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as host$0 from "../host/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as settings$0 from "../settings/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as sftp$0 from "../sftp/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
@@ -22,10 +28,38 @@ import * as workspace$0 from "../workspace/models.js";
 import * as $models from "./models.js";
 
 /**
+ * HostCreate saves a host and its password credential.
+ */
+export function HostCreate(input: $models.HostInput): $CancellablePromise<host$0.Host> {
+    return $Call.ByID(1380376832, input);
+}
+
+/**
+ * HostDelete removes a host.
+ */
+export function HostDelete(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1452349311, id);
+}
+
+/**
+ * HostList returns saved hosts.
+ */
+export function HostList(): $CancellablePromise<host$0.Host[] | null> {
+    return $Call.ByID(2140198364);
+}
+
+/**
  * Info returns static application metadata.
  */
 export function Info(): $CancellablePromise<$models.Info> {
     return $Call.ByID(2477220626);
+}
+
+/**
+ * PromptRespond answers an interactive authentication or host key prompt.
+ */
+export function PromptRespond(id: string, accepted: boolean, answers: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(1367606589, id, accepted, answers);
 }
 
 /**
@@ -47,6 +81,84 @@ export function SettingsSave(value: settings$0.Settings): $CancellablePromise<vo
  */
 export function SettingsThemes(): $CancellablePromise<string[] | null> {
     return $Call.ByID(1983811817);
+}
+
+/**
+ * SftpList lists a remote directory on a saved host. An empty path uses the
+ * remote working directory.
+ */
+export function SftpList(hostID: string, path: string): $CancellablePromise<sftp$0.Entry[] | null> {
+    return $Call.ByID(532267139, hostID, path);
+}
+
+/**
+ * TerminalAck acknowledges output chunks.
+ */
+export function TerminalAck(paneID: string, seq: number): $CancellablePromise<void> {
+    return $Call.ByID(3926964639, paneID, seq);
+}
+
+/**
+ * TerminalConnect starts a PTY session for paneID against hostID.
+ */
+export function TerminalConnect(paneID: string, hostID: string, rows: number, cols: number): $CancellablePromise<void> {
+    return $Call.ByID(243122016, paneID, hostID, rows, cols);
+}
+
+/**
+ * TerminalDisconnect closes a PTY session.
+ */
+export function TerminalDisconnect(paneID: string): $CancellablePromise<void> {
+    return $Call.ByID(1109696132, paneID);
+}
+
+/**
+ * TerminalInput sends user input to a PTY session.
+ */
+export function TerminalInput(paneID: string, data: string | null): $CancellablePromise<void> {
+    return $Call.ByID(2494439814, paneID, data);
+}
+
+/**
+ * TerminalResize changes the PTY window size.
+ */
+export function TerminalResize(paneID: string, rows: number, cols: number): $CancellablePromise<void> {
+    return $Call.ByID(2388734246, paneID, rows, cols);
+}
+
+/**
+ * TerminalScrollback returns remembered lines for a pane.
+ */
+export function TerminalScrollback(paneID: string): $CancellablePromise<string[] | null> {
+    return $Call.ByID(2525951316, paneID);
+}
+
+/**
+ * VaultCreate initializes a new vault with the master password.
+ */
+export function VaultCreate(password: string): $CancellablePromise<void> {
+    return $Call.ByID(1768551282, password);
+}
+
+/**
+ * VaultLock locks the vault and closes all sessions.
+ */
+export function VaultLock(): $CancellablePromise<void> {
+    return $Call.ByID(61186113);
+}
+
+/**
+ * VaultState reports whether a vault file exists and whether it is unlocked.
+ */
+export function VaultState(): $CancellablePromise<$models.VaultState> {
+    return $Call.ByID(3923304683);
+}
+
+/**
+ * VaultUnlock unlocks an existing vault with the master password.
+ */
+export function VaultUnlock(password: string): $CancellablePromise<void> {
+    return $Call.ByID(1615761170, password);
 }
 
 /**

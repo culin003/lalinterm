@@ -20,13 +20,17 @@ type Info struct {
 type ServiceOptions struct {
 	Version   string
 	ConfigDir string
+	// Emit optionally overrides Wails event emission (used in tests).
+	Emit func(name string, data any)
 }
 
 // Service is the root Wails service exposed to the frontend.
 type Service struct {
 	version        string
+	configDir      string
 	workspaceStore *workspace.Store
 	settingsStore  *settings.Store
+	rt             *appRuntime
 }
 
 // NewService creates a Service with no config directory. It is retained for
@@ -37,7 +41,8 @@ func NewService(version string) *Service {
 
 // NewServiceWithOptions creates a Service with a persistent workspace store.
 func NewServiceWithOptions(opts ServiceOptions) *Service {
-	service := &Service{version: opts.Version}
+	service := &Service{version: opts.Version, configDir: opts.ConfigDir}
+	service.rt = newRuntime(opts.ConfigDir, opts.Emit)
 	if opts.ConfigDir != "" {
 		if store, err := workspace.NewStore(filepath.Join(opts.ConfigDir, "workspace.json")); err == nil {
 			service.workspaceStore = store
