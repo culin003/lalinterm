@@ -7,12 +7,68 @@ import (
 
 	"go.uber.org/goleak"
 
+	"github.com/cooper/lalinterm/internal/settings"
 	"github.com/cooper/lalinterm/internal/workspace"
 )
 
 // TestMain fails the package if a test leaves goroutines behind.
 func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
+}
+
+func TestService_SettingsPersistence(t *testing.T) {
+	t.Parallel()
+
+	configDir := filepath.Join(t.TempDir(), "config")
+	service := NewServiceWithOptions(ServiceOptions{Version: "v1", ConfigDir: configDir})
+
+	got, err := service.SettingsLoad()
+	if err != nil {
+		t.Fatalf("SettingsLoad() error = %v", err)
+	}
+	if got.UI.Theme != settings.Default().UI.Theme {
+		t.Fatalf("SettingsLoad() = %+v", got)
+	}
+
+	want := settings.Default()
+	want.UI.Theme = "nord"
+	want.UI.ColorScheme = "dark"
+	want.Terminal.FontSize = 16
+	if err := service.SettingsSave(want); err != nil {
+		t.Fatalf("SettingsSave() error = %v", err)
+	}
+	again, err := service.SettingsLoad()
+	if err != nil {
+		t.Fatalf("SettingsLoad() error = %v", err)
+	}
+	if again.UI.Theme != "nord" || again.Terminal.FontSize != 16 || again.UI.ColorScheme != "dark" {
+		t.Fatalf("SettingsLoad() = %+v", again)
+	}
+
+	invalid := settings.Default()
+	invalid.Terminal.FontSize = 0
+	if err := service.SettingsSave(invalid); err == nil {
+		t.Fatal("SettingsSave(invalid) error = nil")
+	}
+	if themes := service.SettingsThemes(); len(themes) == 0 {
+		t.Fatal("SettingsThemes() is empty")
+	}
+}
+
+func TestService_SettingsWithoutConfigDir(t *testing.T) {
+	t.Parallel()
+
+	service := NewService("v1")
+	got, err := service.SettingsLoad()
+	if err != nil || got.Version != settings.CurrentVersion {
+		t.Fatalf("SettingsLoad() = %+v, %v", got, err)
+	}
+	if err := service.SettingsSave(got); err != nil {
+		t.Fatalf("SettingsSave() error = %v", err)
+	}
+	if len(service.SettingsThemes()) == 0 {
+		t.Fatal("SettingsThemes() is empty")
+	}
 }
 
 func TestService_WorkspacePersistence(t *testing.T) {

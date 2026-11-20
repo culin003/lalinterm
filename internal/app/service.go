@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/cooper/lalinterm/internal/settings"
 	"github.com/cooper/lalinterm/internal/workspace"
 )
 
@@ -25,6 +26,7 @@ type ServiceOptions struct {
 type Service struct {
 	version        string
 	workspaceStore *workspace.Store
+	settingsStore  *settings.Store
 }
 
 // NewService creates a Service with no config directory. It is retained for
@@ -39,6 +41,9 @@ func NewServiceWithOptions(opts ServiceOptions) *Service {
 	if opts.ConfigDir != "" {
 		if store, err := workspace.NewStore(filepath.Join(opts.ConfigDir, "workspace.json")); err == nil {
 			service.workspaceStore = store
+		}
+		if store, err := settings.NewStore(filepath.Join(opts.ConfigDir, "settings.json")); err == nil {
+			service.settingsStore = store
 		}
 	}
 	return service
@@ -73,4 +78,25 @@ func (s *Service) WorkspaceSave(value workspace.Workspace) error {
 		return nil
 	}
 	return s.workspaceStore.Save(value)
+}
+
+// SettingsLoad returns saved settings or defaults.
+func (s *Service) SettingsLoad() (settings.Settings, error) {
+	if s.settingsStore == nil {
+		return settings.Default(), nil
+	}
+	return s.settingsStore.Load()
+}
+
+// SettingsSave validates and persists settings.
+func (s *Service) SettingsSave(value settings.Settings) error {
+	if s.settingsStore == nil {
+		return nil
+	}
+	return s.settingsStore.Save(value)
+}
+
+// SettingsThemes lists the built-in theme names.
+func (s *Service) SettingsThemes() []string {
+	return settings.ListBuiltins()
 }

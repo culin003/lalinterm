@@ -291,9 +291,10 @@ v2 CLI 已从 `~/go/bin` 移除，避免误用。旧 v2 项目不能直接用 `w
 15. 已完成 M4：`internal/connection` 跳板链与每跳独立配置、`internal/tunnel` local/remote/SOCKS5 三种转发、端口冲突提示、暴露二次确认、断线重建与流量统计；
 16. 已完成 M5：`internal/policy` 集中安全策略（广播保护、危险命令、AI 审批、隧道暴露、编辑冲突）与 `internal/broadcast` 广播武装/IME 与粘贴保护、一次性命令并发上限/超时/输出截断/失败过滤/CSV/JSON 导出；
 17. 已完成 M6：`internal/audit` 脱敏轮转审计、`internal/agent` MCP 工具注册表/限流/token 与 socket 校验/NDJSON 服务、`internal/ai` 流式编排/工具审批/上下文截断/注入防护，前端 AI 面板与审批交互；
-18. 已完成 M6.5：vault/terminal/hostkey/workspace 四个 fuzz 目标（各 3 秒实际 fuzz 通过）、审计/导出/传输/流控基准测试、`govulncheck` 依赖扫描与既有压力测试。
+18. 已完成 M6.5：vault/terminal/hostkey/workspace 四个 fuzz 目标（各 3 秒实际 fuzz 通过）、审计/导出/传输/流控基准测试、`govulncheck` 依赖扫描与既有压力测试；
+19. 已完成 M7：`internal/settings` 扩展主题/字体/行为/高级 schema 与 8 个内置主题，Wails 设置读写与主题列表绑定，前端设置面板即时应用 CSS 变量并持久化。
 
-下一步进入 M7（完整设置 UI、主题与字体即时生效）：
+下一步进入 M8（打包、签名与文档收尾）：
 
 - 每个主要流程先写测试，通过质量门禁后再进入下一步；
 - 安全关键包覆盖率不低于 90%；

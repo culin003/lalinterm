@@ -42,6 +42,25 @@ func TestNewStore_InvalidPath(t *testing.T) {
 	}
 }
 
+func TestStore_FillsMissingDefaults(t *testing.T) {
+	t.Parallel()
+
+	store, path := newTestStore(t)
+	writeTestFile(t, path, []byte(`{"version":1,"ui":{"theme":"nord"}}`))
+
+	got, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	defaults := Default()
+	if got.UI.Theme != "nord" || got.UI.ColorScheme != defaults.UI.ColorScheme ||
+		got.Terminal.FontSize != defaults.Terminal.FontSize ||
+		got.Behavior.SFTPConcurrency != defaults.Behavior.SFTPConcurrency ||
+		got.Advanced.LogLevel != defaults.Advanced.LogLevel {
+		t.Fatalf("defaults were not filled: %+v", got)
+	}
+}
+
 func TestStore_LoadMissingAndSave(t *testing.T) {
 	t.Parallel()
 

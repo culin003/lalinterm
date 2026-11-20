@@ -2,12 +2,13 @@
 import { onMounted, ref } from 'vue'
 
 import AiPanel from './components/AiPanel.vue'
+import SettingsPanel from './components/SettingsPanel.vue'
 import SftpPanel from './components/SftpPanel.vue'
 import WorkspaceView from './components/WorkspaceView.vue'
 import { useAppStore } from './stores/app'
 
 const app = useAppStore()
-const view = ref<'terminal' | 'sftp' | 'ai'>('terminal')
+const view = ref<'terminal' | 'sftp' | 'ai' | 'settings'>('terminal')
 
 onMounted(() => {
   void app.loadInfo()
@@ -47,6 +48,14 @@ onMounted(() => {
         >
           AI
         </button>
+        <button
+          class="nav__item"
+          :class="{ 'nav__item--active': view === 'settings' }"
+          type="button"
+          @click="view = 'settings'"
+        >
+          设置
+        </button>
         <button class="nav__item" type="button" disabled>主机</button>
         <button class="nav__item" type="button" disabled>隧道</button>
       </nav>
@@ -60,7 +69,8 @@ onMounted(() => {
     <main class="workspace">
       <WorkspaceView v-if="view === 'terminal'" />
       <SftpPanel v-else-if="view === 'sftp'" />
-      <AiPanel v-else />
+      <AiPanel v-else-if="view === 'ai'" />
+      <SettingsPanel v-else />
     </main>
   </div>
 </template>

@@ -99,7 +99,7 @@ func (s *Store) LoadWithStatus() (Settings, LoadStatus, error) {
 }
 
 func (s *Store) decode(data []byte) (Settings, LoadStatus, error) {
-	var settings Settings
+	settings := Default()
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&settings); err != nil {
 		return s.recover(fmt.Errorf("%w: %w", ErrCorrupt, err))

@@ -28,6 +28,16 @@ var (
 	ErrInvalidScrollback = errors.New("settings: terminal scrollback out of range")
 	// ErrInvalidAutoLock means the auto-lock duration is negative.
 	ErrInvalidAutoLock = errors.New("settings: auto-lock minutes must not be negative")
+	// ErrInvalidColorScheme means the color scheme is not supported.
+	ErrInvalidColorScheme = errors.New("settings: invalid color scheme")
+	// ErrInvalidDensity means the UI density is not supported.
+	ErrInvalidDensity = errors.New("settings: invalid density")
+	// ErrInvalidCursor means the terminal cursor shape is not supported.
+	ErrInvalidCursor = errors.New("settings: invalid cursor shape")
+	// ErrInvalidConcurrency means a concurrency limit is out of range.
+	ErrInvalidConcurrency = errors.New("settings: invalid concurrency limit")
+	// ErrInvalidLogLevel means the log level is not supported.
+	ErrInvalidLogLevel = errors.New("settings: invalid log level")
 )
 
 // Settings is the root user settings document.
@@ -36,28 +46,51 @@ type Settings struct {
 	UI          UI                `json:"ui"`
 	Terminal    Terminal          `json:"terminal"`
 	Behavior    Behavior          `json:"behavior"`
+	Advanced    Advanced          `json:"advanced"`
 	Keybindings map[string]string `json:"keybindings"`
 }
 
 // UI contains appearance and localization settings.
 type UI struct {
-	Theme    string `json:"theme"`
-	Language string `json:"language"`
+	Theme         string `json:"theme"`
+	ColorScheme   string `json:"color_scheme"` // dark | light | system
+	Language      string `json:"language"`
+	Accent        string `json:"accent,omitempty"`
+	Density       string `json:"density,omitempty"` // compact | comfortable
+	TerminalTheme string `json:"terminal_theme,omitempty"`
 }
 
 // Terminal contains terminal rendering and interaction settings.
 type Terminal struct {
-	FontFamily   string `json:"font_family"`
-	FontSize     int    `json:"font_size"`
-	Scrollback   int    `json:"scrollback"`
-	PasteConfirm bool   `json:"paste_confirm"`
+	FontFamily     string  `json:"font_family"`
+	FontSize       int     `json:"font_size"`
+	LineHeight     float64 `json:"line_height"`
+	LetterSpacing  float64 `json:"letter_spacing"`
+	FontWeight     string  `json:"font_weight"`
+	Ligatures      bool    `json:"ligatures"`
+	Cursor         string  `json:"cursor,omitempty"` // block | bar | underline
+	Scrollback     int     `json:"scrollback"`
+	PasteConfirm   bool    `json:"paste_confirm"`
+	Bell           bool    `json:"bell"`
+	CopyOnSelect   bool    `json:"copy_on_select"`
+	MouseReporting bool    `json:"mouse_reporting"`
 }
 
 // Behavior contains session and layout behavior settings.
 type Behavior struct {
-	AutoLockMinutes int  `json:"auto_lock_minutes"`
-	Reconnect       bool `json:"reconnect"`
-	RestoreLayout   bool `json:"restore_layout"`
+	AutoLockMinutes      int  `json:"auto_lock_minutes"`
+	Reconnect            bool `json:"reconnect"`
+	RestoreLayout        bool `json:"restore_layout"`
+	CloseConfirm         bool `json:"close_confirm"`
+	SFTPConcurrency      int  `json:"sftp_concurrency"`
+	BroadcastConcurrency int  `json:"broadcast_concurrency"`
+	CommandTimeoutSec    int  `json:"command_timeout_sec"`
+}
+
+// Advanced contains paths and logging controls.
+type Advanced struct {
+	ConfigDir string `json:"config_dir,omitempty"`
+	LogLevel  string `json:"log_level"`
 }
 
 // Default returns the built-in settings used when no valid file exists.
@@ -65,19 +98,36 @@ func Default() Settings {
 	return Settings{
 		Version: CurrentVersion,
 		UI: UI{
-			Theme:    "system",
-			Language: "zh-CN",
+			Theme:         "system",
+			ColorScheme:   "system",
+			Language:      "zh-CN",
+			Density:       "comfortable",
+			TerminalTheme: "one-dark",
 		},
 		Terminal: Terminal{
-			FontFamily:   "JetBrains Mono, monospace",
-			FontSize:     14,
-			Scrollback:   10_000,
-			PasteConfirm: true,
+			FontFamily:     "JetBrains Mono, monospace",
+			FontSize:       14,
+			LineHeight:     1.35,
+			LetterSpacing:  0,
+			FontWeight:     "normal",
+			Cursor:         "block",
+			Scrollback:     10_000,
+			PasteConfirm:   true,
+			Bell:           false,
+			CopyOnSelect:   false,
+			MouseReporting: true,
 		},
 		Behavior: Behavior{
-			AutoLockMinutes: 15,
-			Reconnect:       true,
-			RestoreLayout:   true,
+			AutoLockMinutes:      15,
+			Reconnect:            true,
+			RestoreLayout:        true,
+			CloseConfirm:         true,
+			SFTPConcurrency:      3,
+			BroadcastConcurrency: 5,
+			CommandTimeoutSec:    30,
+		},
+		Advanced: Advanced{
+			LogLevel: "warn",
 		},
 		Keybindings: map[string]string{},
 	}
@@ -105,6 +155,48 @@ func (s Settings) Validate() error {
 	}
 	if s.Behavior.AutoLockMinutes < 0 {
 		return fmt.Errorf("%w: got %d", ErrInvalidAutoLock, s.Behavior.AutoLockMinutes)
+	}
+	switch s.UI.ColorScheme {
+	case "dark", "light", "system":
+	default:
+		return ErrInvalidColorScheme
+	}
+	switch s.UI.Density {
+	case "", "compact", "comfortable":
+	default:
+		return ErrInvalidDensity
+	}
+	if len(s.UI.Accent) > 0 && !colorPattern.MatchString(s.UI.Accent) {
+		return fmt.Errorf("%w: invalid accent", ErrInvalidThemeModel)
+	}
+	if len(s.UI.TerminalTheme) > 128 {
+		return fmt.Errorf("%w: terminal theme is too long", ErrInvalidThemeModel)
+	}
+	if s.Terminal.LineHeight < 1 || s.Terminal.LineHeight > 3 {
+		return fmt.Errorf("%w: invalid line height", ErrInvalidThemeModel)
+	}
+	if s.Terminal.LetterSpacing < -2 || s.Terminal.LetterSpacing > 4 {
+		return fmt.Errorf("%w: invalid letter spacing", ErrInvalidThemeModel)
+	}
+	switch s.Terminal.FontWeight {
+	case "", "normal", "bold", "100", "200", "300", "400", "500", "600", "700", "800", "900":
+	default:
+		return fmt.Errorf("%w: invalid font weight", ErrInvalidThemeModel)
+	}
+	switch s.Terminal.Cursor {
+	case "", "block", "bar", "underline":
+	default:
+		return ErrInvalidCursor
+	}
+	if s.Behavior.SFTPConcurrency < 1 || s.Behavior.SFTPConcurrency > 32 ||
+		s.Behavior.BroadcastConcurrency < 1 || s.Behavior.BroadcastConcurrency > 32 ||
+		s.Behavior.CommandTimeoutSec < 1 || s.Behavior.CommandTimeoutSec > 3600 {
+		return ErrInvalidConcurrency
+	}
+	switch s.Advanced.LogLevel {
+	case "", "debug", "info", "warn", "error":
+	default:
+		return ErrInvalidLogLevel
 	}
 	if len(s.Keybindings) > maxKeybindings {
 		return fmt.Errorf("%w: too many entries", ErrInvalidBinding)

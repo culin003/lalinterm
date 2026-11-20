@@ -12,6 +12,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as settings$0 from "../settings/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -23,6 +26,27 @@ import * as $models from "./models.js";
  */
 export function Info(): $CancellablePromise<$models.Info> {
     return $Call.ByID(2477220626);
+}
+
+/**
+ * SettingsLoad returns saved settings or defaults.
+ */
+export function SettingsLoad(): $CancellablePromise<settings$0.Settings> {
+    return $Call.ByID(1752659751);
+}
+
+/**
+ * SettingsSave validates and persists settings.
+ */
+export function SettingsSave(value: settings$0.Settings): $CancellablePromise<void> {
+    return $Call.ByID(2246753306, value);
+}
+
+/**
+ * SettingsThemes lists the built-in theme names.
+ */
+export function SettingsThemes(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(1983811817);
 }
 
 /**
