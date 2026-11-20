@@ -431,6 +431,111 @@ button {
   overflow: hidden;
 }
 
+.sftp-panel {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.sftp-panes {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px;
+}
+
+.sftp-pane {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.sftp-pane header {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.file-list {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+
+.file-list__empty {
+  padding: 16px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.file-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.file-row__size {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.transfer-actions {
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.transfer-actions button,
+.transfer-item button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-raised);
+  cursor: pointer;
+}
+
+.transfer-queue {
+  max-height: 180px;
+  padding: 8px 16px 16px;
+  overflow: auto;
+}
+
+.transfer-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px minmax(0, 2fr) 60px;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 0;
+}
+
+.transfer-item__status {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.transfer-item__bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.transfer-item__bar div {
+  height: 100%;
+  background: var(--accent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

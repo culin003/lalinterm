@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
 
+import SftpPanel from './components/SftpPanel.vue'
 import WorkspaceView from './components/WorkspaceView.vue'
 import { useAppStore } from './stores/app'
 
 const app = useAppStore()
+const view = ref<'terminal' | 'sftp'>('terminal')
 
 onMounted(() => {
   void app.loadInfo()
@@ -20,9 +22,23 @@ onMounted(() => {
       </div>
 
       <nav class="nav" aria-label="功能">
-        <button class="nav__item nav__item--active" type="button" aria-current="page">终端</button>
+        <button
+          class="nav__item"
+          :class="{ 'nav__item--active': view === 'terminal' }"
+          type="button"
+          @click="view = 'terminal'"
+        >
+          终端
+        </button>
+        <button
+          class="nav__item"
+          :class="{ 'nav__item--active': view === 'sftp' }"
+          type="button"
+          @click="view = 'sftp'"
+        >
+          SFTP
+        </button>
         <button class="nav__item" type="button" disabled>主机</button>
-        <button class="nav__item" type="button" disabled>SFTP</button>
         <button class="nav__item" type="button" disabled>隧道</button>
       </nav>
 
@@ -33,7 +49,8 @@ onMounted(() => {
     </aside>
 
     <main class="workspace">
-      <WorkspaceView />
+      <WorkspaceView v-if="view === 'terminal'" />
+      <SftpPanel v-else />
     </main>
   </div>
 </template>
