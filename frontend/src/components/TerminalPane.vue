@@ -16,6 +16,7 @@ import {
   isRecordableCommand,
 } from '../terminal/history'
 import { applyInputLine, initialInputLine, type InputLineState } from '../terminal/inputLine'
+import { formatPastePreview, isMultiline } from '../terminal/paste'
 import {
   isSudoOnlyInput,
   moveSuggestionIndex,
@@ -57,6 +58,31 @@ const status = ref<'idle' | 'connecting' | 'connected' | 'disconnected'>(
 const error = ref('')
 const contextMenu = ref<{ x: number; y: number } | null>(null)
 const linkDialog = ref<string | null>(null)
+// 多行粘贴/片段注入前的确认：确认后再执行 send，避免一次回车连续执行多条命令。
+const pasteConfirm = ref<{ preview: string; send: () => void } | null>(null)
+
+function pasteConfirmEnabled(): boolean {
+  return settingsStore.settings?.terminal.paste_confirm ?? true
+}
+
+// 需要确认时挂起 send，用户在对话框里确认后由 runPasteConfirm 触发。
+function guardMultiline(text: string, send: () => void): void {
+  if (pasteConfirmEnabled() && isMultiline(text)) {
+    pasteConfirm.value = { preview: text, send }
+    return
+  }
+  send()
+}
+
+function runPasteConfirm(): void {
+  const pending = pasteConfirm.value
+  pasteConfirm.value = null
+  pending?.send()
+}
+
+const pastePreview = computed(() =>
+  pasteConfirm.value ? formatPastePreview(pasteConfirm.value.preview) : '',
+)
 
 // 常用命令提示：只跟踪当前输入前缀，按 Linux 常用命令过滤。
 const inputLine = ref<InputLineState>({ ...initialInputLine })
@@ -541,18 +567,25 @@ watch(
   },
 )
 
-// 右侧命令历史点击后，把命令写回本窗格但不发送回车，由用户自己决定何时执行。
+// 把命令写回本窗格但不发送回车，由用户自己决定何时执行。
+// 历史回放与片段插入共用这条路径，多行片段在这里复用多行粘贴确认。
+function injectCommand(command: string): void {
+  suggestionSuppressed = true
+  argumentStage = true
+  suggestions.value = []
+  const typed = Array.from(inputLine.value.text).length
+  inputLine.value = { text: command, tracking: true }
+  terminal?.focus()
+  sendInput('\x7f'.repeat(typed) + command)
+}
+
+// 右侧命令历史/片段点击后，把命令写回本窗格但不发送回车。
 watch(
   () => commandHistory.pending,
   (pending) => {
     if (!pending || pending.paneId !== props.pane.id || status.value !== 'connected') return
-    suggestionSuppressed = true
-    argumentStage = true
-    suggestions.value = []
-    const typed = Array.from(inputLine.value.text).length
-    inputLine.value = { text: pending.command, tracking: true }
-    terminal?.focus()
-    sendInput('\x7f'.repeat(typed) + pending.command)
+    const command = pending.command
+    guardMultiline(command, () => injectCommand(command))
   },
 )
 
@@ -595,8 +628,9 @@ async function pasteText(): Promise<void> {
     const text = await navigator.clipboard.readText()
     // 右键菜单会移除菜单按钮，先把焦点还给终端，再粘贴。
     terminal?.focus()
-    // 交给 xterm 的 paste，复用它的换行转换与括号粘贴处理，和 Ctrl+Shift+V 一致。
-    if (text) terminal?.paste(text)
+    if (!text) return
+    // 多行粘贴先确认；交给 xterm 的 paste，复用它的换行转换与括号粘贴处理。
+    guardMultiline(text, () => terminal?.paste(text))
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
   }
@@ -704,6 +738,16 @@ function menuSftp(): void {
       confirm-label="打开"
       @confirm="confirmOpenLink"
       @cancel="linkDialog = null"
+    />
+
+    <ConfirmDialog
+      v-if="pasteConfirm"
+      title="确认插入多行内容"
+      :message="`以下内容包含多个换行，写入后可能一次执行多条命令：\n${pastePreview}`"
+      confirm-label="写入"
+      danger
+      @confirm="runPasteConfirm"
+      @cancel="pasteConfirm = null"
     />
   </section>
 </template>
