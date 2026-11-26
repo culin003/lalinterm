@@ -16,11 +16,11 @@ const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
  * context instead of prompting the user. Any reference whose name is not listed
  * here is treated as a user-supplied variable.
  *
- * `${cwd}` (OSC 7) and `${selection}` (terminal selection) are part of the
- * design but need extra plumbing and are not auto-filled yet; they stay
- * user-supplied for now.
+ * `${cwd}` and `${selection}` come from the terminal (OSC 7 and the current
+ * selection) and fall back to a user-supplied variable whenever the context
+ * has no value yet.
  */
-export const BUILTIN_VARIABLES = ['host', 'user', 'hostname', 'date'] as const
+export const BUILTIN_VARIABLES = ['host', 'user', 'hostname', 'date', 'cwd', 'selection'] as const
 
 const BUILTIN_SET = new Set<string>(BUILTIN_VARIABLES)
 

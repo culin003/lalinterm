@@ -76,6 +76,7 @@ let fitAddon: FitAddon | null = null
 let searchAddon: SearchAddon | null = null
 let dataDisposable: { dispose(): void } | null = null
 let writeParsedDisposable: { dispose(): void } | null = null
+let selectionDisposable: { dispose(): void } | null = null
 let unsubscribe: (() => void) | null = null
 let observer: ResizeObserver | null = null
 let resizeTimer: ReturnType<typeof setTimeout> | null = null
@@ -407,6 +408,10 @@ onMounted(() => {
   dataDisposable = terminal.onData(handleData)
   // 本地回显、换行等不经过后端 chunk 的终端变化也在这里上报 buffer 行数。
   writeParsedDisposable = terminal.onWriteParsed(() => scheduleReport())
+  // 记录当前选中文本，供片段内置变量 `${selection}` 使用。
+  selectionDisposable = terminal.onSelectionChange(() => {
+    terminalStore.updateContext(props.pane.id, { selection: terminal?.getSelection() ?? '' })
+  })
 
   if (props.pane.host_id && !props.pane.disconnected) {
     void connect()
@@ -420,6 +425,8 @@ async function connect(): Promise<void> {
   if (!terminal || !props.pane.host_id || status.value === 'connecting') return
   status.value = 'connecting'
   error.value = ''
+  // 重新连接后旧的目录/选中文本已失效，先清掉，等远端或用户重新提供。
+  terminalStore.updateContext(props.pane.id, { cwd: '', selection: '' })
   try {
     await AppService.TerminalConnect(
       props.pane.id,
@@ -461,6 +468,7 @@ async function connect(): Promise<void> {
       } else if (data.type === 'terminal.title' && data.text) {
         document.title = data.text
       } else if (data.type === 'terminal.dir' && data.text) {
+        terminalStore.updateContext(props.pane.id, { cwd: data.text })
         writeLine(`[当前目录] ${data.text}`)
       } else if (data.type === 'terminal.error' && data.err) {
         error.value = data.err
@@ -482,6 +490,7 @@ function disconnect(): void {
   unsubscribe?.()
   unsubscribe = null
   void AppService.TerminalDisconnect(props.pane.id)
+  terminalStore.updateContext(props.pane.id, { cwd: '', selection: '' })
   status.value = 'disconnected'
   outputTail = ''
   awaitingPassword = false
@@ -500,6 +509,8 @@ onBeforeUnmount(() => {
   dataDisposable = null
   writeParsedDisposable?.dispose()
   writeParsedDisposable = null
+  selectionDisposable?.dispose()
+  selectionDisposable = null
   if (fitRaf) cancelAnimationFrame(fitRaf)
   if (suppressTimer) clearTimeout(suppressTimer)
   if (resizeTimer) clearTimeout(resizeTimer)

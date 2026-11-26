@@ -15,10 +15,14 @@ describe('isBuiltinVariable', () => {
     }
   })
 
+  it('includes the terminal context names', () => {
+    expect(isBuiltinVariable('cwd')).toBe(true)
+    expect(isBuiltinVariable('selection')).toBe(true)
+  })
+
   it('treats arbitrary names as user variables', () => {
     expect(isBuiltinVariable('service')).toBe(false)
-    expect(isBuiltinVariable('cwd')).toBe(false)
-    expect(isBuiltinVariable('selection')).toBe(false)
+    expect(isBuiltinVariable('path')).toBe(false)
   })
 })
 

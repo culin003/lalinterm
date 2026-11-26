@@ -26,6 +26,37 @@ describe('terminal store', () => {
     expect(store.panes['pane-1']).toBeUndefined()
   })
 
+  it('tracks pane context for built-in snippet variables', () => {
+    const store = useTerminalStore()
+
+    expect(store.context('pane-1')).toEqual({ cwd: '', selection: '' })
+
+    store.updateContext('pane-1', { cwd: '/srv/app' })
+    expect(store.context('pane-1')).toEqual({ cwd: '/srv/app', selection: '' })
+
+    store.updateContext('pane-1', { selection: 'hello' })
+    expect(store.context('pane-1')).toEqual({ cwd: '/srv/app', selection: 'hello' })
+
+    // 重新连接时清空旧上下文。
+    store.updateContext('pane-1', { cwd: '', selection: '' })
+    expect(store.context('pane-1')).toEqual({ cwd: '', selection: '' })
+  })
+
+  it('bounds the stored selection length', () => {
+    const store = useTerminalStore()
+
+    store.updateContext('pane-1', { selection: 'x'.repeat(5000) })
+    expect(store.context('pane-1').selection).toHaveLength(4096)
+  })
+
+  it('drops pane context on unmount', () => {
+    const store = useTerminalStore()
+
+    store.updateContext('pane-1', { cwd: '/tmp' })
+    store.remove('pane-1')
+    expect(store.context('pane-1')).toEqual({ cwd: '', selection: '' })
+  })
+
   it('tracks the pane that last received input', () => {
     const store = useTerminalStore()
 

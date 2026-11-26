@@ -68,12 +68,23 @@ function todayStamp(): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
-const builtinValues = computed<Record<string, string>>(() => ({
-  host: hostRecord.value?.name ?? '',
-  user: hostRecord.value?.user ?? '',
-  hostname: hostRecord.value?.addr ?? '',
-  date: todayStamp(),
-}))
+const builtinValues = computed<Record<string, string>>(() => {
+  const ctx = terminal.context(props.paneId)
+  return {
+    host: hostRecord.value?.name ?? '',
+    user: hostRecord.value?.user ?? '',
+    hostname: hostRecord.value?.addr ?? '',
+    date: todayStamp(),
+    cwd: ctx.cwd,
+    selection: ctx.selection,
+  }
+})
+
+// 已由上下文自动填充的内置变量；上下文缺失（尚未收到 OSC 7、终端无选中）时
+// 回退为普通变量，由用户在插入表单里填写。
+function isAutoFilled(name: string): boolean {
+  return isBuiltinVariable(name) && (builtinValues.value[name] ?? '') !== ''
+}
 
 const connected = computed(() => terminal.panes[props.paneId]?.status === 'connected')
 
@@ -99,7 +110,7 @@ const selectedVars = computed<Var[]>(() => {
   if (!selected.value) return []
   const declared = new Map((selected.value.variables ?? []).map((item) => [item.name, item]))
   return analyzeVariables(selected.value.body)
-    .filter((ref) => !isBuiltinVariable(ref.name))
+    .filter((ref) => !isAutoFilled(ref.name))
     .map((ref) => {
       const declaredVar = declared.get(ref.name)
       return {
@@ -115,13 +126,18 @@ const selectedVars = computed<Var[]>(() => {
 const usedBuiltins = computed<Array<{ name: string; value: string }>>(() => {
   if (!selected.value) return []
   return analyzeVariables(selected.value.body)
-    .filter((ref) => isBuiltinVariable(ref.name))
+    .filter((ref) => isAutoFilled(ref.name))
     .map((ref) => ({ name: ref.name, value: builtinValues.value[ref.name] ?? '' }))
 })
 
 const rendered = computed(() => {
   if (!selected.value) return { text: '', missing: [] }
-  return renderTemplate(selected.value.body, { ...builtinValues.value, ...values })
+  // 自动填充的内置变量优先于表单值（表单里可能残留同名空值）。
+  const merged: Record<string, string> = { ...values }
+  for (const [name, value] of Object.entries(builtinValues.value)) {
+    if (value) merged[name] = value
+  }
+  return renderTemplate(selected.value.body, merged)
 })
 
 const canInsert = computed(() => rendered.value.missing.length === 0)
@@ -145,7 +161,7 @@ watch(selected, (item) => {
   for (const key of Object.keys(values)) delete values[key]
   if (!item) return
   for (const ref of analyzeVariables(item.body)) {
-    if (isBuiltinVariable(ref.name)) continue
+    if (isAutoFilled(ref.name)) continue
     const declared = (item.variables ?? []).find((entry) => entry.name === ref.name)
     values[ref.name] = declared?.default ?? ref.fallback ?? ''
   }
