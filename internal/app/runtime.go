@@ -23,6 +23,7 @@ import (
 	"github.com/cooper/lalinterm/internal/host"
 	"github.com/cooper/lalinterm/internal/hostkey"
 	"github.com/cooper/lalinterm/internal/policy"
+	"github.com/cooper/lalinterm/internal/snippet"
 	"github.com/cooper/lalinterm/internal/terminal"
 	"github.com/cooper/lalinterm/internal/tunnel"
 	"github.com/cooper/lalinterm/internal/vault"
@@ -126,6 +127,9 @@ type appRuntime struct {
 	auditStore  *audit.Store
 	aiAllowExec bool
 	enableMCP   bool
+	// snippetStore is the plaintext snippet store shared with Service. It is not
+	// tied to the vault lock state because snippets hold no secrets.
+	snippetStore *snippet.Store
 	// aiTranscripts holds one in-memory conversation per pane. It is never
 	// persisted and is emptied on lock.
 	aiTranscripts map[string]*ai.Transcript

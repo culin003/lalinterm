@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"github.com/cooper/lalinterm/internal/settings"
+	"github.com/cooper/lalinterm/internal/snippet"
 	"github.com/cooper/lalinterm/internal/workspace"
 )
 
@@ -33,6 +34,7 @@ type Service struct {
 	configDir      string
 	workspaceStore *workspace.Store
 	settingsStore  *settings.Store
+	snippetStore   *snippet.Store
 	rt             *appRuntime
 }
 
@@ -53,6 +55,10 @@ func NewServiceWithOptions(opts ServiceOptions) *Service {
 		}
 		if store, err := settings.NewStore(filepath.Join(opts.ConfigDir, "settings.json")); err == nil {
 			service.settingsStore = store
+		}
+		if store, err := snippet.NewStore(filepath.Join(opts.ConfigDir, "snippets.json")); err == nil {
+			service.snippetStore = store
+			service.rt.snippetStore = store
 		}
 	}
 	return service

@@ -676,6 +676,40 @@ body.is-resizing * {
   white-space: nowrap;
 }
 
+.command-history__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
+}
+
+.command-history__row .command-history__item {
+  flex: 1;
+  min-width: 0;
+}
+
+.command-history__save {
+  flex-shrink: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.command-history__row:hover .command-history__save,
+.command-history__save:focus-visible {
+  opacity: 1;
+}
+
+.command-history__save:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
 .command-history__hint {
   margin: 0;
   padding: 6px 10px;

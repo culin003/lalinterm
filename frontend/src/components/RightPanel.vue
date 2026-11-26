@@ -4,6 +4,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useTerminalStore } from '../stores/terminal'
 import AiConversation from './AiConversation.vue'
 import CommandHistoryPanel from './CommandHistoryPanel.vue'
+import SnippetsPanel from './SnippetsPanel.vue'
+
+type RightTab = 'history' | 'snippet' | 'ai'
 
 const props = defineProps<{
   paneId: string
@@ -25,7 +28,8 @@ const width = ref(
 )
 const collapsed = ref(localStorage.getItem(collapsedKey) === '1')
 const storedTab = localStorage.getItem(tabKey)
-const activeTab = ref<'history' | 'ai'>(storedTab === 'ai' ? 'ai' : 'history')
+const initialTab: RightTab = storedTab === 'ai' || storedTab === 'snippet' ? storedTab : 'history'
+const activeTab = ref<RightTab>(initialTab)
 const resizing = ref(false)
 const animating = ref(false)
 const aside = ref<HTMLElement | null>(null)
@@ -37,7 +41,11 @@ watch(activeTab, (value) => {
   localStorage.setItem(tabKey, value)
 })
 
-const ariaLabel = computed(() => (activeTab.value === 'ai' ? 'AI 助手' : '命令历史'))
+const ariaLabel = computed(() => {
+  if (activeTab.value === 'ai') return 'AI 助手'
+  if (activeTab.value === 'snippet') return '命令片段'
+  return '命令历史'
+})
 
 function activeLayoutWidth(): number | null {
   const container = aside.value?.parentElement
@@ -190,6 +198,16 @@ onBeforeUnmount(() => {
           type="button"
           role="tab"
           class="right-panel__tab"
+          :class="{ 'right-panel__tab--active': activeTab === 'snippet' }"
+          :aria-selected="activeTab === 'snippet'"
+          @click="activeTab = 'snippet'"
+        >
+          命令片段
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="right-panel__tab"
           :class="{ 'right-panel__tab--active': activeTab === 'ai' }"
           :aria-selected="activeTab === 'ai'"
           @click="activeTab = 'ai'"
@@ -219,6 +237,11 @@ onBeforeUnmount(() => {
     <div class="right-panel__body">
       <CommandHistoryPanel
         v-if="activeTab === 'history'"
+        :pane-id="props.paneId"
+        :host-id="props.hostId"
+      />
+      <SnippetsPanel
+        v-else-if="activeTab === 'snippet'"
         :pane-id="props.paneId"
         :host-id="props.hostId"
       />

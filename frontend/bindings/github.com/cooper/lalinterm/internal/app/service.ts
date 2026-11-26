@@ -21,6 +21,9 @@ import * as settings$0 from "../settings/models.js";
 import * as sftp$0 from "../sftp/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as snippet$0 from "../snippet/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -316,6 +319,59 @@ export function SftpRename(hostID: string, oldPath: string, newPath: string): $C
  */
 export function SftpUpload(transferID: string, hostID: string, localPath: string, remoteDir: string): $CancellablePromise<string> {
     return $Call.ByID(4126025614, transferID, hostID, localPath, remoteDir);
+}
+
+/**
+ * SnippetCheckCommand classifies a fully rendered snippet body using the same
+ * policy engine AI tool calls use. It returns policy.Decision as a string
+ * ("allow", "confirm", or "deny"); the frontend must not insert without
+ * honoring a "confirm" decision. Nothing is executed here.
+ */
+export function SnippetCheckCommand(body: string): $CancellablePromise<string> {
+    return $Call.ByID(4222364658, body);
+}
+
+/**
+ * SnippetCreate stores a new snippet. An ID is generated when the input leaves
+ * it blank.
+ */
+export function SnippetCreate(input: snippet$0.Snippet): $CancellablePromise<snippet$0.Snippet> {
+    return $Call.ByID(2858626291, input);
+}
+
+/**
+ * SnippetDelete removes a snippet by ID.
+ */
+export function SnippetDelete(id: string): $CancellablePromise<void> {
+    return $Call.ByID(574895552, id);
+}
+
+/**
+ * SnippetList returns every stored command snippet in display order.
+ */
+export function SnippetList(): $CancellablePromise<snippet$0.Snippet[] | null> {
+    return $Call.ByID(654231979);
+}
+
+/**
+ * SnippetRecordUse increments a snippet's use count after it is inserted.
+ */
+export function SnippetRecordUse(id: string): $CancellablePromise<void> {
+    return $Call.ByID(3880354053, id);
+}
+
+/**
+ * SnippetReorder assigns display order from an ordered list of snippet IDs.
+ */
+export function SnippetReorder(ids: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(718572778, ids);
+}
+
+/**
+ * SnippetUpdate replaces the snippet with a matching ID.
+ */
+export function SnippetUpdate(input: snippet$0.Snippet): $CancellablePromise<snippet$0.Snippet> {
+    return $Call.ByID(444974274, input);
 }
 
 /**

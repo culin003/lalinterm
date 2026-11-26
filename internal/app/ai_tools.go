@@ -20,6 +20,7 @@ import (
 	"github.com/cooper/lalinterm/internal/connection"
 	"github.com/cooper/lalinterm/internal/policy"
 	remotesftp "github.com/cooper/lalinterm/internal/sftp"
+	"github.com/cooper/lalinterm/internal/snippet"
 )
 
 const (
@@ -44,6 +45,13 @@ func (r *appRuntime) registerAITools(registry *agent.Registry) error {
 			InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 			ReadOnly:    true,
 			Handler:     r.toolListHosts,
+		},
+		{
+			Name:        "list_snippets",
+			Description: "列出已保存的命令片段（ID、名称、说明、分组、标签、作用域与模板正文）；只读，不会执行命令",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+			ReadOnly:    true,
+			Handler:     r.toolListSnippets,
 		},
 		{
 			Name:        "get_session_info",
@@ -163,6 +171,53 @@ func (r *appRuntime) toolListHosts(ctx context.Context, _ json.RawMessage) (json
 		out = append(out, summary{ID: record.ID, Name: record.Name, Addr: record.Addr, User: record.User})
 	}
 	return json.Marshal(out)
+}
+
+// toolListSnippets returns saved command snippets. It is read-only: it never
+// renders, inserts, or executes anything. Bodies are returned so the model can
+// propose a fully rendered command, but any execution still goes through the
+// normal policy-checked, approval-gated tool paths.
+func (r *appRuntime) toolListSnippets(_ context.Context, _ json.RawMessage) (json.RawMessage, error) {
+	r.mu.RLock()
+	store := r.snippetStore
+	r.mu.RUnlock()
+	if store == nil {
+		return json.Marshal(map[string]any{"snippets": []any{}})
+	}
+	items, err := store.List()
+	if err != nil {
+		return nil, err
+	}
+	type summary struct {
+		ID          string        `json:"id"`
+		Name        string        `json:"name"`
+		Description string        `json:"description,omitempty"`
+		Body        string        `json:"body"`
+		Variables   []snippet.Var `json:"variables,omitempty"`
+		Group       string        `json:"group,omitempty"`
+		Tags        []string      `json:"tags,omitempty"`
+		Scope       string        `json:"scope"`
+		ScopeRef    string        `json:"scope_ref,omitempty"`
+		Risk        string        `json:"risk,omitempty"`
+		UseCount    int           `json:"use_count"`
+	}
+	out := make([]summary, 0, len(items))
+	for _, item := range items {
+		out = append(out, summary{
+			ID:          item.ID,
+			Name:        item.Name,
+			Description: item.Description,
+			Body:        item.Body,
+			Variables:   item.Variables,
+			Group:       item.Group,
+			Tags:        item.Tags,
+			Scope:       string(item.Scope),
+			ScopeRef:    item.ScopeRef,
+			Risk:        item.Risk,
+			UseCount:    item.UseCount,
+		})
+	}
+	return json.Marshal(map[string]any{"snippets": out})
 }
 
 func (r *appRuntime) toolSessionInfo(_ context.Context, input json.RawMessage) (json.RawMessage, error) {

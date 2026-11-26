@@ -629,7 +629,7 @@ v1 实现“下载 → 编辑 → 上传”：
 #### 6.16.1 模型与存储
 
 - 字段见第 5 节领域模型的 `Snippet` / `SnippetVar` / `SnippetScope`。
-- 默认明文存 `snippets.json`（与 `settings.json`、`themes/` 同级，**不含凭据**）；`Sensitive` 为真的片段正文加密存入 vault 的 `snippets.v1` 桶，列表只展示元数据。
+- v1 只提供明文存储：全部存 `snippets.json`（与 `settings.json`、`themes/` 同级，**不含凭据**）。`Sensitive` 为真的片段在创建时即被拒绝，不落盘；正文加密存入 vault 的 `snippets.v1` 桶留待后续版本。
 - 上限：片段总数 ≤ 500，单片段正文 ≤ 8 KiB，变量 ≤ 16，名称 ≤ 128 字节；导入外部 JSON 时按 schema 校验（参照主题导入）。
 
 #### 6.16.2 变量
@@ -735,7 +735,7 @@ v1 实现“下载 → 编辑 → 上传”：
 | `settings.json` | 设置 | 否（不含凭据） |
 | `workspace.json` | tab 与分屏布局 | 否（只存 ID/标题） |
 | `themes/*.json` | 自定义主题 | 否 |
-| `snippets.json` | 命令片段（非敏感） | 否（敏感片段存于 vault 的 `snippets.v1`） |
+| `snippets.json` | 命令片段（明文，不含凭据） | 否 |
 | `mcp.token` | MCP 本地 token | 否（0600） |
 | `edit/` | 远程编辑缓存 | 否（0600，含敏感内容需提示） |
 

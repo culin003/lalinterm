@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cooper/lalinterm/internal/agent"
+	"github.com/cooper/lalinterm/internal/snippet"
 )
 
 func TestAIToolsReadOnlyAndExecGate(t *testing.T) {
@@ -63,5 +64,36 @@ func TestAIToolsReadOnlyAndExecGate(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("get_session_info(bad input) = nil, want error")
+	}
+}
+
+func TestAIToolListSnippets(t *testing.T) {
+	t.Parallel()
+
+	service := newAITestService(t)
+	ctx := context.Background()
+
+	if _, err := service.SnippetCreate(snippet.Snippet{
+		Name: "disk",
+		Body: "df -h ${mount:-/}",
+	}); err != nil {
+		t.Fatalf("SnippetCreate() error = %v", err)
+	}
+
+	if !service.rt.aiRegistry.IsReadOnly("list_snippets") {
+		t.Fatal("list_snippets must be read-only")
+	}
+
+	result, err := service.rt.aiRegistry.Call(ctx, agent.CallRequest{
+		Tool:     "list_snippets",
+		ClientID: "test",
+		Input:    json.RawMessage(`{}`),
+		Approved: true,
+	})
+	if err != nil {
+		t.Fatalf("list_snippets error = %v", err)
+	}
+	if !strings.Contains(string(result), "df -h ${mount:-/}") {
+		t.Fatalf("list_snippets result = %s", result)
 	}
 }
