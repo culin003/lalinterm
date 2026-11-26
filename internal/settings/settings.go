@@ -7,11 +7,21 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"unicode"
 )
 
 // CurrentVersion is the settings schema version written to settings.json.
-const CurrentVersion = 1
+// AI settings were added without a version bump: Store.decode starts from
+// Default(), so files written before the "ai" field existed inherit its
+// defaults automatically.
+const (
+	CurrentVersion = 1
+
+	maxAIIDBytes      = 128
+	maxRedactionRules = 64
+	maxRuleBytes      = 512
+)
 
 var (
 	// ErrUnsupportedVersion means the settings file uses an unknown schema version.
@@ -26,6 +36,8 @@ var (
 	ErrInvalidFontSize = errors.New("settings: terminal font size out of range")
 	// ErrInvalidScrollback means the terminal scrollback line count is outside the supported range.
 	ErrInvalidScrollback = errors.New("settings: terminal scrollback out of range")
+	// ErrInvalidHistoryMax means the command history record limit is outside the supported range.
+	ErrInvalidHistoryMax = errors.New("settings: command history limit out of range")
 	// ErrInvalidAutoLock means the auto-lock duration is negative.
 	ErrInvalidAutoLock = errors.New("settings: auto-lock minutes must not be negative")
 	// ErrInvalidColorScheme means the color scheme is not supported.
@@ -38,6 +50,8 @@ var (
 	ErrInvalidConcurrency = errors.New("settings: invalid concurrency limit")
 	// ErrInvalidLogLevel means the log level is not supported.
 	ErrInvalidLogLevel = errors.New("settings: invalid log level")
+	// ErrInvalidAI means an AI preference failed validation.
+	ErrInvalidAI = errors.New("settings: invalid AI settings")
 )
 
 // Settings is the root user settings document.
@@ -47,6 +61,7 @@ type Settings struct {
 	Terminal    Terminal          `json:"terminal"`
 	Behavior    Behavior          `json:"behavior"`
 	Advanced    Advanced          `json:"advanced"`
+	AI          AI                `json:"ai"`
 	Keybindings map[string]string `json:"keybindings"`
 }
 
@@ -62,18 +77,19 @@ type UI struct {
 
 // Terminal contains terminal rendering and interaction settings.
 type Terminal struct {
-	FontFamily     string  `json:"font_family"`
-	FontSize       int     `json:"font_size"`
-	LineHeight     float64 `json:"line_height"`
-	LetterSpacing  float64 `json:"letter_spacing"`
-	FontWeight     string  `json:"font_weight"`
-	Ligatures      bool    `json:"ligatures"`
-	Cursor         string  `json:"cursor,omitempty"` // block | bar | underline
-	Scrollback     int     `json:"scrollback"`
-	PasteConfirm   bool    `json:"paste_confirm"`
-	Bell           bool    `json:"bell"`
-	CopyOnSelect   bool    `json:"copy_on_select"`
-	MouseReporting bool    `json:"mouse_reporting"`
+	FontFamily        string  `json:"font_family"`
+	FontSize          int     `json:"font_size"`
+	LineHeight        float64 `json:"line_height"`
+	LetterSpacing     float64 `json:"letter_spacing"`
+	FontWeight        string  `json:"font_weight"`
+	Ligatures         bool    `json:"ligatures"`
+	Cursor            string  `json:"cursor,omitempty"` // block | bar | underline
+	Scrollback        int     `json:"scrollback"`
+	HistoryMaxRecords int     `json:"history_max_records,omitempty"` // 1..10000，默认 1000
+	PasteConfirm      bool    `json:"paste_confirm"`
+	Bell              bool    `json:"bell"`
+	CopyOnSelect      bool    `json:"copy_on_select"`
+	MouseReporting    bool    `json:"mouse_reporting"`
 }
 
 // Behavior contains session and layout behavior settings.
@@ -93,6 +109,17 @@ type Advanced struct {
 	LogLevel  string `json:"log_level"`
 }
 
+// AI contains non-secret AI preferences. Provider profiles and API keys live
+// in the encrypted vault, never in this plain JSON document.
+type AI struct {
+	DefaultProfileID      string   `json:"default_profile_id,omitempty"`
+	PreviewBeforeSend     bool     `json:"preview_before_send"`
+	RedactionRules        []string `json:"redaction_rules,omitempty"`
+	ContextLines          int      `json:"context_lines"`
+	ApprovalMode          string   `json:"approval_mode"`
+	AllowCommandExecution bool     `json:"allow_command_execution"`
+}
+
 // Default returns the built-in settings used when no valid file exists.
 func Default() Settings {
 	return Settings{
@@ -105,17 +132,18 @@ func Default() Settings {
 			TerminalTheme: "one-dark",
 		},
 		Terminal: Terminal{
-			FontFamily:     "JetBrains Mono, monospace",
-			FontSize:       14,
-			LineHeight:     1.35,
-			LetterSpacing:  0,
-			FontWeight:     "normal",
-			Cursor:         "block",
-			Scrollback:     10_000,
-			PasteConfirm:   true,
-			Bell:           false,
-			CopyOnSelect:   false,
-			MouseReporting: true,
+			FontFamily:        "JetBrains Mono, monospace",
+			FontSize:          14,
+			LineHeight:        1.35,
+			LetterSpacing:     0,
+			FontWeight:        "normal",
+			Cursor:            "block",
+			Scrollback:        10_000,
+			HistoryMaxRecords: 1_000,
+			PasteConfirm:      true,
+			Bell:              false,
+			CopyOnSelect:      false,
+			MouseReporting:    true,
 		},
 		Behavior: Behavior{
 			AutoLockMinutes:      15,
@@ -128,6 +156,11 @@ func Default() Settings {
 		},
 		Advanced: Advanced{
 			LogLevel: "warn",
+		},
+		AI: AI{
+			PreviewBeforeSend: true,
+			ContextLines:      50,
+			ApprovalMode:      "once",
 		},
 		Keybindings: map[string]string{},
 	}
@@ -152,6 +185,9 @@ func (s Settings) Validate() error {
 	}
 	if s.Terminal.Scrollback < 100 || s.Terminal.Scrollback > 100_000 {
 		return fmt.Errorf("%w: got %d", ErrInvalidScrollback, s.Terminal.Scrollback)
+	}
+	if s.Terminal.HistoryMaxRecords < 1 || s.Terminal.HistoryMaxRecords > 10_000 {
+		return fmt.Errorf("%w: got %d", ErrInvalidHistoryMax, s.Terminal.HistoryMaxRecords)
 	}
 	if s.Behavior.AutoLockMinutes < 0 {
 		return fmt.Errorf("%w: got %d", ErrInvalidAutoLock, s.Behavior.AutoLockMinutes)
@@ -198,6 +234,9 @@ func (s Settings) Validate() error {
 	default:
 		return ErrInvalidLogLevel
 	}
+	if err := s.validateAI(); err != nil {
+		return err
+	}
 	if len(s.Keybindings) > maxKeybindings {
 		return fmt.Errorf("%w: too many entries", ErrInvalidBinding)
 	}
@@ -212,4 +251,31 @@ func (s Settings) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (s Settings) validateAI() error {
+	if len(s.AI.DefaultProfileID) > maxAIIDBytes || hasControlChars(s.AI.DefaultProfileID) {
+		return fmt.Errorf("%w: invalid default profile id", ErrInvalidAI)
+	}
+	if len(s.AI.RedactionRules) > maxRedactionRules {
+		return fmt.Errorf("%w: too many redaction rules", ErrInvalidAI)
+	}
+	for _, rule := range s.AI.RedactionRules {
+		if strings.TrimSpace(rule) == "" || len(rule) > maxRuleBytes || hasControlChars(rule) {
+			return fmt.Errorf("%w: invalid redaction rule", ErrInvalidAI)
+		}
+	}
+	if s.AI.ContextLines < 0 || s.AI.ContextLines > 200 {
+		return fmt.Errorf("%w: context lines out of range", ErrInvalidAI)
+	}
+	switch s.AI.ApprovalMode {
+	case "", "once", "session", "always", "deny", "readonly":
+	default:
+		return fmt.Errorf("%w: unknown approval mode", ErrInvalidAI)
+	}
+	return nil
+}
+
+func hasControlChars(value string) bool {
+	return strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }

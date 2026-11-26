@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"path/filepath"
 	"sync"
@@ -14,22 +15,65 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/cooper/lalinterm/internal/agent"
+	"github.com/cooper/lalinterm/internal/ai"
+	"github.com/cooper/lalinterm/internal/audit"
 	"github.com/cooper/lalinterm/internal/auth"
 	"github.com/cooper/lalinterm/internal/connection"
 	"github.com/cooper/lalinterm/internal/host"
 	"github.com/cooper/lalinterm/internal/hostkey"
+	"github.com/cooper/lalinterm/internal/policy"
 	"github.com/cooper/lalinterm/internal/terminal"
+	"github.com/cooper/lalinterm/internal/tunnel"
 	"github.com/cooper/lalinterm/internal/vault"
 )
 
 // HostInput is the data required to save a new SSH host.
 type HostInput struct {
-	Name     string `json:"name"`
-	Addr     string `json:"addr"`
-	Port     int    `json:"port"`
-	User     string `json:"user"`
-	Password string `json:"password"`
-	KeyPath  string `json:"key_path,omitempty"`
+	// HostID is set when testing an existing host: blank credential fields then
+	// reuse that host's stored credential instead of failing.
+	HostID     string `json:"host_id,omitempty"`
+	Name       string `json:"name"`
+	Addr       string `json:"addr"`
+	Port       int    `json:"port"`
+	User       string `json:"user"`
+	Password   string `json:"password"`
+	KeyPath    string `json:"key_path,omitempty"`
+	PrivateKey string `json:"private_key,omitempty"`
+	Passphrase string `json:"passphrase,omitempty"`
+	// JumpIDs references already saved hosts used as an ordered jump chain.
+	JumpIDs []string `json:"jump_ids,omitempty"`
+	// Jumps defines new jump hosts inline. They are saved as regular hosts and
+	// appended to JumpIDs in the order given.
+	Jumps []JumpInput `json:"jumps,omitempty"`
+}
+
+// HostUpdateInput edits an existing host. Credential fields left blank keep the
+// stored credential; providing any of them replaces it.
+type HostUpdateInput struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Addr       string      `json:"addr"`
+	Port       int         `json:"port"`
+	User       string      `json:"user"`
+	Password   string      `json:"password,omitempty"`
+	KeyPath    string      `json:"key_path,omitempty"`
+	PrivateKey string      `json:"private_key,omitempty"`
+	Passphrase string      `json:"passphrase,omitempty"`
+	JumpIDs    []string    `json:"jump_ids,omitempty"`
+	Jumps      []JumpInput `json:"jumps,omitempty"`
+}
+
+// JumpInput describes one SSH jump host configured alongside a new host.
+type JumpInput struct {
+	Name       string `json:"name,omitempty"`
+	Addr       string `json:"addr"`
+	Port       int    `json:"port"`
+	User       string `json:"user"`
+	Password   string `json:"password,omitempty"`
+	KeyPath    string `json:"key_path,omitempty"`
+	PrivateKey string `json:"private_key,omitempty"`
+	Passphrase string `json:"passphrase,omitempty"`
 }
 
 // TerminalEvent is emitted to the frontend for one pane.
@@ -50,6 +94,7 @@ type VaultState struct {
 type sessionEntry struct {
 	session *terminal.Session
 	channel *connection.Channel
+	hostID  string
 }
 
 // runtime holds the live, unlocked application components. It is created
@@ -66,7 +111,24 @@ type appRuntime struct {
 	keys     *hostkey.Store
 	verifier *hostkey.Verifier
 	conns    *connection.Manager
+	tunnels  *tunnel.Manager
 	sessions map[string]*sessionEntry
+
+	aiProfiles  *ai.ProfileStore
+	aiHistory   *ai.HistoryStore
+	aiRegistry  *agent.Registry
+	mcpRegistry *agent.Registry
+	mcpServer   *mcpServerState
+	aiPolicy    *policy.Set
+	aiTurns     map[string]context.CancelFunc
+	aiApprovals map[string]chan ai.ApprovalDecision
+	aiToolStore *ai.ToolResultStore
+	auditStore  *audit.Store
+	aiAllowExec bool
+	enableMCP   bool
+	// aiTranscripts holds one in-memory conversation per pane. It is never
+	// persisted and is emptied on lock.
+	aiTranscripts map[string]*ai.Transcript
 }
 
 func newRuntime(configDir string, emit func(string, any)) *appRuntime {
@@ -77,7 +139,14 @@ func newRuntime(configDir string, emit func(string, any)) *appRuntime {
 			}
 		}
 	}
-	return &appRuntime{configDir: configDir, emit: emit, sessions: make(map[string]*sessionEntry)}
+	return &appRuntime{
+		configDir:     configDir,
+		emit:          emit,
+		sessions:      make(map[string]*sessionEntry),
+		aiTurns:       make(map[string]context.CancelFunc),
+		aiApprovals:   make(map[string]chan ai.ApprovalDecision),
+		aiTranscripts: make(map[string]*ai.Transcript),
+	}
 }
 
 func (r *appRuntime) configured() error {
@@ -140,12 +209,51 @@ func (r *appRuntime) bind(v *vault.Vault) error {
 		return err
 	}
 
+	profileStore, err := ai.NewProfileStore(v)
+	if err != nil {
+		return err
+	}
+	historyStore, err := ai.NewHistoryStore(v)
+	if err != nil {
+		return err
+	}
+	aiPolicy := policy.Default()
+	aiToolStore := ai.NewToolResultStore()
+	auditStore, err := audit.NewStore(audit.Options{
+		Path: filepath.Join(r.configDir, "audit.jsonl"),
+	})
+	if err != nil {
+		return err
+	}
+	aiRegistry := agent.NewRegistry(agent.RegistryOptions{
+		Policy: aiPolicy,
+		OnCall: func(tool, decision string) {
+			_ = auditStore.Append(audit.Event{Actor: audit.ActorAI, Action: "tool_call", Result: decision, Host: tool})
+		},
+	})
+	mcpRegistry := agent.NewRegistry(agent.RegistryOptions{
+		Policy: aiPolicy,
+		OnCall: func(tool, decision string) {
+			_ = auditStore.Append(audit.Event{Actor: audit.ActorMCP, Action: "tool_call", Result: decision, Host: tool})
+		},
+	})
+
 	r.mu.Lock()
 	r.closeSessionsLocked()
 	r.vault, r.hosts, r.creds = v, hosts, creds
 	r.broker, r.keys, r.verifier = broker, keys, verifier
 	r.conns = nil
+	r.aiProfiles, r.aiHistory, r.aiRegistry, r.mcpRegistry, r.aiPolicy = profileStore, historyStore, aiRegistry, mcpRegistry, aiPolicy
+	r.auditStore = auditStore
+	r.aiToolStore = aiToolStore
 	r.mu.Unlock()
+
+	if err := r.registerAITools(aiRegistry); err != nil {
+		return err
+	}
+	if err := r.registerAITools(mcpRegistry); err != nil {
+		return err
+	}
 
 	manager, err := connection.NewManager(connection.ManagerOptions{
 		Dial:      r.dialSSH,
@@ -159,14 +267,125 @@ func (r *appRuntime) bind(v *vault.Vault) error {
 	r.conns = manager
 	r.mu.Unlock()
 
+	// SOCKS5 proxies reuse the same SSH dialer, so jump chains and host key
+	// verification behave exactly like terminal connections.
+	proxyManager, err := tunnel.NewManager(tunnel.ManagerOptions{
+		Provider: r.proxyClient,
+		Publisher: func(event tunnel.Event) {
+			r.emit("proxy:event", event)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.tunnels = proxyManager
+	r.mu.Unlock()
+
+	if r.enableMCP {
+		if err := r.startMCP(mcpRegistry); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (r *appRuntime) proxyClient(ctx context.Context, cfg tunnel.Config) (tunnel.SSHClient, error) {
+	r.mu.RLock()
+	hosts := r.hosts
+	r.mu.RUnlock()
+	if hosts == nil {
+		return nil, errors.New("app: vault is locked")
+	}
+	record, err := hosts.Get(ctx, cfg.HostID)
+	if err != nil {
+		return nil, fmt.Errorf("app: load host %s: %w", cfg.HostID, err)
+	}
+	client, err := r.dialSSH(ctx, connection.Target{
+		HostID:  record.ID,
+		Addr:    net.JoinHostPort(record.Addr, fmt.Sprint(record.Port)),
+		User:    record.User,
+		JumpIDs: append([]string(nil), record.JumpIDs...),
+	})
+	if err != nil {
+		return nil, err
+	}
+	sshClient, ok := client.(tunnel.SSHClient)
+	if !ok {
+		_ = client.Close()
+		return nil, errors.New("app: SSH client cannot host a tunnel")
+	}
+	return sshClient, nil
+}
+
+// sshConfig builds a client config for one saved host. The returned closer
+// owns resources (for example an ssh-agent connection) needed during the
+// handshake and must be closed once dialing finishes.
+func (r *appRuntime) sshConfig(
+	ctx context.Context,
+	credID, user, addr string,
+) (*ssh.ClientConfig, io.Closer, error) {
+	r.mu.RLock()
+	creds, verifier, broker := r.creds, r.verifier, r.broker
+	r.mu.RUnlock()
+	if creds == nil || verifier == nil {
+		return nil, nil, errors.New("app: vault is locked")
+	}
+
+	cred, err := creds.Get(ctx, credID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("app: load credential %s: %w", credID, err)
+	}
+	methods, closer, err := auth.Methods(ctx, cred, auth.MethodOptions{Broker: broker, Host: addr})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &ssh.ClientConfig{
+		User:            user,
+		Auth:            methods,
+		HostKeyCallback: verifier.Callback,
+		Timeout:         15 * time.Second,
+	}, closer, nil
+}
+
+// chainClient adapts a jump chain to the connection manager's Client
+// interface. Closing it releases every SSH hop, not just the final target.
+type chainClient struct {
+	*connection.ChainResult
+}
+
+func (c *chainClient) OpenChannel(name string, data []byte) (ssh.Channel, <-chan *ssh.Request, error) {
+	return c.Target.OpenChannel(name, data)
+}
+
+func (c *chainClient) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
+	return c.Target.SendRequest(name, wantReply, payload)
+}
+
+func (c *chainClient) Wait() error {
+	return c.Target.Wait()
+}
+
+// Dial and Listen let a jump chain back a SOCKS5 tunnel.
+func (c *chainClient) Dial(network, addr string) (net.Conn, error) {
+	return c.Target.Dial(network, addr)
+}
+
+func (c *chainClient) Listen(network, addr string) (net.Listener, error) {
+	return c.Target.Listen(network, addr)
+}
+
+// SSHClient exposes the underlying client for subsystems such as SFTP that
+// need the concrete *ssh.Client type.
+func (c *chainClient) SSHClient() *ssh.Client {
+	return c.Target
 }
 
 func (r *appRuntime) dialSSH(ctx context.Context, target connection.Target) (connection.Client, error) {
 	r.mu.RLock()
-	hosts, creds, verifier := r.hosts, r.creds, r.verifier
+	hosts := r.hosts
 	r.mu.RUnlock()
-	if hosts == nil || creds == nil || verifier == nil {
+	if hosts == nil {
 		return nil, errors.New("app: vault is locked")
 	}
 
@@ -174,41 +393,43 @@ func (r *appRuntime) dialSSH(ctx context.Context, target connection.Target) (con
 	if err != nil {
 		return nil, fmt.Errorf("app: load host %s: %w", target.HostID, err)
 	}
-	cred, err := creds.Get(ctx, record.AuthID)
-	if err != nil {
-		return nil, fmt.Errorf("app: load credential %s: %w", record.AuthID, err)
-	}
-
-	methods, closer, err := auth.Methods(ctx, cred, auth.MethodOptions{
-		Broker: r.broker,
-		Host:   target.Addr,
-	})
+	targetCfg, targetCloser, err := r.sshConfig(ctx, record.AuthID, target.User, target.Addr)
 	if err != nil {
 		return nil, err
 	}
-	if closer != nil {
-		defer func() { _ = closer.Close() }()
+
+	closers := make([]io.Closer, 0, len(target.JumpIDs)+1)
+	if targetCloser != nil {
+		closers = append(closers, targetCloser)
+	}
+	defer func() {
+		for _, closer := range closers {
+			_ = closer.Close()
+		}
+	}()
+
+	hops := make([]connection.Hop, 0, len(target.JumpIDs))
+	for _, id := range target.JumpIDs {
+		jump, err := hosts.Get(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("app: load jump host %s: %w", id, err)
+		}
+		addr := net.JoinHostPort(jump.Addr, fmt.Sprint(jump.Port))
+		cfg, closer, err := r.sshConfig(ctx, jump.AuthID, jump.User, addr)
+		if err != nil {
+			return nil, fmt.Errorf("app: jump host %s: %w", id, err)
+		}
+		if closer != nil {
+			closers = append(closers, closer)
+		}
+		hops = append(hops, connection.Hop{Addr: addr, User: jump.User, Config: cfg})
 	}
 
-	cfg := &ssh.ClientConfig{
-		User:            target.User,
-		Auth:            methods,
-		HostKeyCallback: verifier.Callback,
-		Timeout:         15 * time.Second,
-	}
-
-	var dialer net.Dialer
-	netConn, err := dialer.DialContext(ctx, "tcp", target.Addr)
+	result, err := connection.DialChain(ctx, hops, target.Addr, targetCfg, nil)
 	if err != nil {
 		return nil, err
 	}
-	clientConn, chans, reqs, err := ssh.NewClientConn(netConn, target.Addr, cfg)
-	if err != nil {
-		_ = netConn.Close()
-		return nil, err
-	}
-
-	return ssh.NewClient(clientConn, chans, reqs), nil
+	return &chainClient{ChainResult: result}, nil
 }
 
 func (r *appRuntime) closeSessionsLocked() {
@@ -220,8 +441,20 @@ func (r *appRuntime) closeSessionsLocked() {
 }
 
 func (r *appRuntime) close() {
+	r.stopMCP()
 	r.mu.Lock()
+	for id, cancel := range r.aiTurns {
+		cancel()
+		delete(r.aiTurns, id)
+	}
+	for id, ch := range r.aiApprovals {
+		close(ch)
+		delete(r.aiApprovals, id)
+	}
 	r.closeSessionsLocked()
+	if r.tunnels != nil {
+		_ = r.tunnels.Close()
+	}
 	if r.conns != nil {
 		_ = r.conns.Close()
 	}
@@ -232,11 +465,37 @@ func (r *appRuntime) close() {
 		r.vault.Lock()
 	}
 	r.vault, r.hosts, r.creds, r.broker = nil, nil, nil, nil
-	r.keys, r.verifier, r.conns = nil, nil, nil
+	r.keys, r.verifier, r.conns, r.tunnels = nil, nil, nil, nil
+	r.aiProfiles, r.aiHistory, r.aiRegistry, r.mcpRegistry, r.aiPolicy = nil, nil, nil, nil, nil
+	r.auditStore = nil
+	r.aiToolStore = nil
+	r.aiAllowExec = false
+	clear(r.aiTranscripts)
 	r.mu.Unlock()
 }
 
-func newCredentialID() (string, error) {
+// aiConversation returns the pane's remembered conversation, oldest first.
+func (r *appRuntime) aiConversation(paneID string) []ai.Message {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.aiTranscripts[paneID].Messages()
+}
+
+// rememberTurn adds one finished question/answer pair to the pane's
+// conversation. Nothing is kept once the runtime has been locked.
+func (r *appRuntime) rememberTurn(paneID, question, answer string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	transcript := r.aiTranscripts[paneID]
+	if transcript == nil {
+		transcript = &ai.Transcript{}
+		r.aiTranscripts[paneID] = transcript
+	}
+	transcript.Append("user", question)
+	transcript.Append("assistant", answer)
+}
+
+func newID() (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err

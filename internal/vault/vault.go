@@ -245,36 +245,48 @@ func (v *Vault) Unlock(ctx context.Context, password string) error {
 		return err
 	}
 
+	delay, err := v.attemptUnlock(ctx, password)
+	if delay > 0 {
+		// The retry backoff must not hold opMu: doing so would block Lock(),
+		// Update() and ChangePassword — including the automatic lock that is
+		// itself a security control — for up to lockoutMax.
+		if sleepErr := v.sleep(ctx, delay); sleepErr != nil {
+			return sleepErr
+		}
+	}
+	return err
+}
+
+// attemptUnlock performs one unlock attempt under opMu. On a failed password
+// it returns the backoff delay the caller is expected to wait for *after*
+// releasing the lock.
+func (v *Vault) attemptUnlock(ctx context.Context, password string) (time.Duration, error) {
 	v.opMu.Lock()
 	defer v.opMu.Unlock()
 
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 
 	v.mu.RLock()
 	if v.unlocked {
 		v.mu.RUnlock()
-		return nil
+		return 0, nil
 	}
 	now := v.now()
 	lockedUntil := v.lockedUntil
 	v.mu.RUnlock()
 
 	if now.Before(lockedUntil) {
-		return fmt.Errorf("%w: retry in %s", ErrTooManyAttempts, lockedUntil.Sub(now).Round(time.Second))
+		return 0, fmt.Errorf("%w: retry in %s", ErrTooManyAttempts, lockedUntil.Sub(now).Round(time.Second))
 	}
 
 	h, dek, doc, err := v.loadWithPassword(password)
 	if err != nil {
 		if errors.Is(err, ErrInvalidPassword) {
-			if delay := v.recordFailure(); delay > 0 {
-				if sleepErr := v.sleep(ctx, delay); sleepErr != nil {
-					return sleepErr
-				}
-			}
+			return v.recordFailure(), err
 		}
-		return err
+		return 0, err
 	}
 
 	v.mu.Lock()
@@ -287,7 +299,7 @@ func (v *Vault) Unlock(ctx context.Context, password string) error {
 	v.lockedUntil = time.Time{}
 	v.mu.Unlock()
 
-	return nil
+	return 0, nil
 }
 
 // UnlockWithKeyring decrypts the vault using the DEK stored in the keyring.

@@ -75,6 +75,10 @@ type Set struct {
 	tunnelExposure     bool
 	editConflict       string
 	onChange           ChangeFunc
+
+	// sessionApprovals remembers per-tool approvals for the current unlock
+	// session only. It is cleared when the vault locks.
+	sessionApprovals map[string]bool
 }
 
 // Options configures a policy Set.
@@ -95,6 +99,7 @@ func Default() *Set {
 		broadcastProtected: true,
 		aiApproval:         ApprovalOnce,
 		editConflict:       "ask",
+		sessionApprovals:   make(map[string]bool),
 	}
 	for _, pattern := range defaultDangerousRules {
 		_ = set.addRuleLocked(pattern)
@@ -103,10 +108,22 @@ func Default() *Set {
 }
 
 var defaultDangerousRules = []string{
-	`(?i)(^|\s)rm\s+-[a-z]*r[a-z]*f\s+/(\s|$)`,
+	`(?i)(^|\s)rm\s+-[a-z]*r[a-z]*f(\s|$)`,
+	`(?i)(^|\s)find\s+.+\s+-delete(\s|$)`,
+	`(?i)(^|\s)(mv|cp)\s+.*\s+(/|~|\$HOME)\S*(\s|$)`,
 	`(?i)(^|\s)dd\s+.*if=/`,
 	`(?i)(^|\s)mkfs(\.|\s)`,
+	`(?i)(^|\s)(fdisk|parted)(\s|$)`,
+	`(?i)(^|\s)(mount|umount)\s+`,
 	`(?i)(^|\s)(shutdown|poweroff|halt|reboot)(\s|$)`,
+	`(?i)(^|\s)(apt(-get)?|yum|dnf|apk|pacman)\s+(update|upgrade|install|remove|purge|dist-upgrade)(\s|$)`,
+	`(?i)(^|\s)(chmod|chown)\s+-[a-z]*R(\s|$)`,
+	`(?i)(^|\s)systemctl\s+(stop|disable|mask)\s+`,
+	`(?i)(^|\s)(kill\s+-9|pkill|killall)\s+`,
+	`(?i)(^|\s)git\s+reset\s+--hard(\s|$)`,
+	`(?i)(^|\s)docker\s+(system\s+)?prune(\s|$)`,
+	`(?i)(^|\s)iptables\s+-F(\s|$)`,
+	`(?i)(^|\s)(userdel|crontab\s+-r)(\s|$)`,
 }
 
 // New creates a policy Set from opts.
@@ -238,6 +255,30 @@ func (s *Set) validateApproval(mode Approval) error {
 	}
 }
 
+// RememberSessionApproval records that tool was approved for the current
+// unlock session. It is scoped by tool type and never persisted.
+func (s *Set) RememberSessionApproval(tool string) error {
+	if strings.TrimSpace(tool) == "" {
+		return fmt.Errorf("%w: tool is required", ErrInvalidPolicy)
+	}
+	s.mu.Lock()
+	if s.sessionApprovals == nil {
+		s.sessionApprovals = make(map[string]bool)
+	}
+	s.sessionApprovals[tool] = true
+	s.mu.Unlock()
+	s.notify("ai_session_approval", tool)
+	return nil
+}
+
+// ClearSessionApprovals forgets all session-scoped approvals. Call this when
+// the vault locks.
+func (s *Set) ClearSessionApprovals() {
+	s.mu.Lock()
+	s.sessionApprovals = make(map[string]bool)
+	s.mu.Unlock()
+}
+
 // CanUseAI reports whether an AI tool call is allowed by the approval mode.
 func (s *Set) CanUseAI(tool string, readOnly bool) Decision {
 	s.mu.RLock()
@@ -251,14 +292,17 @@ func (s *Set) CanUseAI(tool string, readOnly bool) Decision {
 			return DecisionAllow
 		}
 		return DecisionDeny
-	case ApprovalAlways:
-		return DecisionAllow
-	default:
-		if strings.TrimSpace(tool) == "" {
-			return DecisionDeny
-		}
-		return DecisionConfirm
 	}
+	if s.sessionApprovals[tool] {
+		return DecisionAllow
+	}
+	if s.aiApproval == ApprovalAlways {
+		return DecisionAllow
+	}
+	if strings.TrimSpace(tool) == "" {
+		return DecisionDeny
+	}
+	return DecisionConfirm
 }
 
 // CheckTunnelExposure reports whether bind is allowed with the user's

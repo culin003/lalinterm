@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/cooper/lalinterm/internal/safego"
 )
 
 const (
@@ -119,6 +121,7 @@ type Session struct {
 	allowClipboardValue bool
 	stdin               io.WriteCloser
 	closed              bool
+	started             bool
 
 	wg          sync.WaitGroup
 	readerWG    sync.WaitGroup
@@ -208,10 +211,20 @@ func (s *Session) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.checkOpen(); err != nil {
-		return err
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrSessionClosed
 	}
-	if err := s.session.RequestPty(s.term, int(s.lastSize.rows), int(s.lastSize.cols), s.modes); err != nil {
+	if s.started {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: already started", ErrInvalidSession)
+	}
+	s.started = true
+	size := s.lastSize
+	s.mu.Unlock()
+
+	if err := s.session.RequestPty(s.term, int(size.rows), int(size.cols), s.modes); err != nil {
 		return err
 	}
 
@@ -237,14 +250,18 @@ func (s *Session) Start(ctx context.Context) error {
 	s.mu.Unlock()
 
 	s.wg.Add(1)
-	go s.resizeLoop()
+	safego.Go("terminal.resizeLoop", func() { s.resizeLoop() })
 
 	s.readerWG.Add(2)
-	go s.readLoop(ctx, stdout, NewParser(ParserOptions{AllowClipboard: s.allowClipboard()}))
-	go s.readLoop(ctx, stderr, NewParser(ParserOptions{AllowClipboard: s.allowClipboard()}))
+	safego.Go("terminal.readLoop.stdout", func() {
+		s.readLoop(ctx, stdout, NewParser(ParserOptions{AllowClipboard: s.allowClipboard()}))
+	})
+	safego.Go("terminal.readLoop.stderr", func() {
+		s.readLoop(ctx, stderr, NewParser(ParserOptions{AllowClipboard: s.allowClipboard()}))
+	})
 
 	s.wg.Add(1)
-	go s.supervise(ctx) //nolint:gosec // The drain after cancellation intentionally uses a fresh bounded context.
+	safego.Go("terminal.supervise", func() { s.supervise(ctx) }) //nolint:gosec // The drain after cancellation intentionally uses a fresh bounded context.
 
 	return nil
 }
@@ -334,16 +351,10 @@ func (s *Session) shutdown() {
 		close(s.stop)
 		_ = s.session.Close()
 		_ = s.flow.Close()
+		// Flow.Close never reports a resume, so clear the pause state here;
+		// otherwise a session closed under backpressure stays paused forever.
+		s.setPaused(false)
 	})
-}
-
-func (s *Session) checkOpen() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return ErrSessionClosed
-	}
-	return nil
 }
 
 func (s *Session) resizeLoop() {
@@ -466,18 +477,18 @@ func (s *Session) supervise(ctx context.Context) {
 
 	readersDone := make(chan struct{})
 	s.wg.Add(1)
-	go func() {
+	safego.Go("terminal.readersWait", func() {
 		defer s.wg.Done()
 		s.readerWG.Wait()
 		close(readersDone)
-	}()
+	})
 
 	waitDone := make(chan error, 1)
 	s.wg.Add(1)
-	go func() {
+	safego.Go("terminal.sessionWait", func() {
 		defer s.wg.Done()
 		waitDone <- s.session.Wait()
-	}()
+	})
 
 	select {
 	case <-readersDone:
@@ -486,12 +497,16 @@ func (s *Session) supervise(ctx context.Context) {
 	case <-s.stop:
 	}
 
+	timer := time.NewTimer(s.drainTimeout)
 	select {
 	case err := <-waitDone:
 		if err != nil && !errors.Is(err, io.EOF) {
 			s.emit(Event{Type: EventError, Err: err.Error()})
 		}
-	case <-time.After(s.drainTimeout):
+		if !timer.Stop() {
+			<-timer.C
+		}
+	case <-timer.C:
 		_ = s.session.Close()
 	}
 
@@ -538,6 +553,10 @@ func (s *Session) waitWhilePaused(ctx context.Context) error {
 
 		select {
 		case <-changed:
+		case <-s.stop:
+			// Shutdown must always be able to unblock a paused reader, even
+			// when the caller passed a context that never ends.
+			return ErrSessionClosed
 		case <-ctx.Done():
 			return ctx.Err()
 		}

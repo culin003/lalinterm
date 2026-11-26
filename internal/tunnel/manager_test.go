@@ -436,3 +436,131 @@ func TestManager_Close(t *testing.T) {
 		t.Fatalf("Stats() after Close() = %+v", stats)
 	}
 }
+
+// TestManager_StartCancelledContext ensures Start never blocks forever on the
+// ready channel when the runtime unwinds before signalling it.
+func TestManager_StartCancelledContext(t *testing.T) {
+	t.Parallel()
+
+	provider := func(ctx context.Context, _ Config) (SSHClient, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	manager, err := NewManager(ManagerOptions{Provider: provider})
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	cfg := Config{
+		ID:         "cancelled",
+		Name:       "cancelled",
+		Type:       TypeLocal,
+		BindAddr:   freeAddr(t),
+		TargetAddr: "127.0.0.1:22",
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- manager.Start(ctx, cfg) }()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Start() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Start() hung on an already-cancelled context")
+	}
+}
+
+// TestManager_StopDuringStart stops a tunnel while its provider is still
+// dialling. Stop must not return before the runtime goroutine exists, and
+// Start must still be released.
+func TestManager_StopDuringStart(t *testing.T) {
+	t.Parallel()
+
+	entered := make(chan struct{})
+	provider := func(ctx context.Context, _ Config) (SSHClient, error) {
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	manager, err := NewManager(ManagerOptions{Provider: provider})
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	cfg := Config{
+		ID:         "stopped",
+		Name:       "stopped",
+		Type:       TypeLocal,
+		BindAddr:   freeAddr(t),
+		TargetAddr: "127.0.0.1:22",
+	}
+
+	started := make(chan error, 1)
+	go func() { started <- manager.Start(context.Background(), cfg) }()
+
+	<-entered
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- manager.Stop(cfg.ID) }()
+
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("Stop() error = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop() hung while Start was still in flight")
+	}
+
+	select {
+	case err := <-started:
+		if err == nil {
+			t.Fatal("Start() error = nil, want an error after Stop()")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Start() hung after Stop()")
+	}
+}
+
+// TestManager_StartSurvivesProviderPanic pins down the two guarantees Start
+// relies on: a panic inside the runtime must not leave <-ready unanswered,
+// and it must not take the process down.
+func TestManager_StartSurvivesProviderPanic(t *testing.T) {
+	t.Parallel()
+
+	provider := func(context.Context, Config) (SSHClient, error) {
+		panic("provider exploded")
+	}
+	manager, err := NewManager(ManagerOptions{Provider: provider})
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	cfg := Config{
+		ID:         "panics",
+		Name:       "panics",
+		Type:       TypeLocal,
+		BindAddr:   freeAddr(t),
+		TargetAddr: "127.0.0.1:22",
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- manager.Start(context.Background(), cfg) }()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Start() error = nil, want the provider panic to surface")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Start() hung after the runtime panicked")
+	}
+}

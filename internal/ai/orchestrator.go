@@ -24,6 +24,8 @@ const (
 	MaxDeltaBytes = 16 << 10
 	// MaxEvents bounds the number of events per turn.
 	MaxEvents = 10_000
+	// maxToolResultPresentation bounds one tool result inside the prompt.
+	maxToolResultPresentation = 8 << 10
 )
 
 var (
@@ -39,12 +41,17 @@ var (
 
 // Message is one prompt message.
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ResultID   string     `json:"result_id,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 }
 
 // ToolCall is a structured tool invocation requested by the model.
 type ToolCall struct {
+	ID    string          `json:"id,omitempty"`
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
 }
@@ -78,34 +85,84 @@ type Event struct {
 // Publisher receives AI events. It must not block.
 type Publisher func(Event)
 
+// Request is one model call. System instructions may be present as a
+// system-role message; adapters extract them as needed.
+type Request struct {
+	Model       string
+	Messages    []Message
+	Tools       []ToolSpec
+	MaxTokens   int
+	Temperature float64
+}
+
+// Delta is one streamed chunk. Tool calls may arrive split across chunks.
+type Delta struct {
+	Text      string
+	ToolCalls []ToolCall
+}
+
+// Result is the accumulated outcome of a streamed call.
+type Result struct {
+	Text      string
+	ToolCalls []ToolCall
+	Finish    string
+}
+
+// ToolSpec is the provider-neutral description of an available tool.
+type ToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"input_schema"`
+}
+
 // Provider streams model output for a sanitized prompt.
 type Provider interface {
-	Stream(ctx context.Context, messages []Message, emit func(string) error) error
+	Stream(ctx context.Context, req Request, emit func(Delta) error) (Result, error)
+}
+
+// ApprovalDecision is the user's answer to a tool approval request.
+type ApprovalDecision struct {
+	Approved bool `json:"approved"`
+	Remember bool `json:"remember"`
 }
 
 // ApprovalFunc asks the user to approve a tool call.
-type ApprovalFunc func(ctx context.Context, call ToolCall) (bool, error)
+type ApprovalFunc func(ctx context.Context, call ToolCall) (ApprovalDecision, error)
 
 // OrchestratorOptions configures an Orchestrator.
 type OrchestratorOptions struct {
-	Provider   Provider
-	Registry   *agent.Registry
-	Policy     *policy.Set
-	Audit      *audit.Store
-	Publisher  Publisher
-	Approval   ApprovalFunc
-	MaxContext int
+	Provider      Provider
+	Registry      *agent.Registry
+	Policy        *policy.Set
+	Audit         *audit.Store
+	Publisher     Publisher
+	Approval      ApprovalFunc
+	MaxContext    int
+	Model         string
+	MaxTokens     int
+	Temperature   float64
+	ToolStore     *ToolResultStore
+	Compactor     *Compactor
+	MaxIterations int
+	Tools         []ToolSpec
 }
 
 // Orchestrator drives one AI turn at a time.
 type Orchestrator struct {
-	provider   Provider
-	registry   *agent.Registry
-	policy     *policy.Set
-	audit      *audit.Store
-	publisher  Publisher
-	approval   ApprovalFunc
-	maxContext int
+	provider      Provider
+	registry      *agent.Registry
+	policy        *policy.Set
+	audit         *audit.Store
+	publisher     Publisher
+	approval      ApprovalFunc
+	maxContext    int
+	model         string
+	maxTokens     int
+	temperature   float64
+	toolStore     *ToolResultStore
+	compactor     *Compactor
+	maxIterations int
+	tools         []ToolSpec
 }
 
 // NewOrchestrator creates an orchestrator with safe defaults.
@@ -122,14 +179,30 @@ func NewOrchestrator(opts OrchestratorOptions) (*Orchestrator, error) {
 	if opts.MaxContext < 128 || opts.MaxContext > 1<<20 {
 		return nil, fmt.Errorf("%w: invalid context limit", ErrInvalidRequest)
 	}
+	if opts.ToolStore == nil {
+		opts.ToolStore = NewToolResultStore()
+	}
+	if opts.MaxIterations <= 0 {
+		opts.MaxIterations = 6
+	}
+	if opts.MaxIterations > 32 {
+		return nil, fmt.Errorf("%w: too many iterations", ErrInvalidRequest)
+	}
 	return &Orchestrator{
-		provider:   opts.Provider,
-		registry:   opts.Registry,
-		policy:     opts.Policy,
-		audit:      opts.Audit,
-		publisher:  opts.Publisher,
-		approval:   opts.Approval,
-		maxContext: opts.MaxContext,
+		provider:      opts.Provider,
+		registry:      opts.Registry,
+		policy:        opts.Policy,
+		audit:         opts.Audit,
+		publisher:     opts.Publisher,
+		approval:      opts.Approval,
+		maxContext:    opts.MaxContext,
+		model:         opts.Model,
+		maxTokens:     opts.MaxTokens,
+		temperature:   opts.Temperature,
+		toolStore:     opts.ToolStore,
+		compactor:     opts.Compactor,
+		maxIterations: opts.MaxIterations,
+		tools:         append([]ToolSpec(nil), opts.Tools...),
 	}, nil
 }
 
@@ -142,7 +215,6 @@ func (o *Orchestrator) Run(ctx context.Context, messages []Message, calls []Tool
 		return "", fmt.Errorf("%w: no messages", ErrInvalidRequest)
 	}
 
-	safe := SanitizeMessages(messages, o.maxContext)
 	events := 0
 	emit := func(event Event) error {
 		events++
@@ -156,22 +228,57 @@ func (o *Orchestrator) Run(ctx context.Context, messages []Message, calls []Tool
 	}
 
 	var text strings.Builder
-	err := o.provider.Stream(ctx, safe, func(delta string) error {
-		if len(delta) > MaxDeltaBytes {
-			return fmt.Errorf("%w: delta too large", ErrLimit)
-		}
-		text.WriteString(delta)
-		return emit(Event{Type: EventDelta, Text: audit.Redact(delta)})
-	})
-	if err != nil {
-		_ = emit(Event{Type: EventError, Error: audit.Redact(err.Error())})
-		return text.String(), err
-	}
+	current := append([]Message(nil), messages...)
+	externalCalls := append([]ToolCall(nil), calls...)
 
-	for _, call := range calls {
-		if err := o.runTool(ctx, call, emit); err != nil {
+	for iteration := 0; iteration < o.maxIterations; iteration++ {
+		if o.compactor != nil &&
+			EstimateTokens(joinMessages(current)) > int(float64(o.maxContext)*CompactRatio) {
+			compacted, err := o.compactor.Compact(ctx, current, DefaultKeepTurns)
+			if err != nil {
+				_ = emit(Event{Type: EventError, Error: audit.Redact(err.Error())})
+				return text.String(), err
+			}
+			current = compacted
+		}
+
+		requestMessages := MaskObservation(current, 2)
+		result, err := o.provider.Stream(ctx, Request{
+			Model:       o.model,
+			Messages:    requestMessages,
+			Tools:       o.tools,
+			MaxTokens:   o.maxTokens,
+			Temperature: o.temperature,
+		}, func(delta Delta) error {
+			if len(delta.Text) > MaxDeltaBytes {
+				return fmt.Errorf("%w: delta too large", ErrLimit)
+			}
+			text.WriteString(delta.Text)
+			return emit(Event{Type: EventDelta, Text: audit.Redact(delta.Text)})
+		})
+		if err != nil {
 			_ = emit(Event{Type: EventError, Error: audit.Redact(err.Error())})
 			return text.String(), err
+		}
+
+		pending := append([]ToolCall(nil), result.ToolCalls...)
+		if iteration == 0 && len(pending) == 0 {
+			pending = append(pending, externalCalls...)
+		}
+		if len(pending) == 0 {
+			break
+		}
+		assistant := Message{Role: "assistant", ToolCalls: pending}
+		current = append(current, assistant)
+
+		for i := range pending {
+			if pending[i].ID == "" {
+				pending[i].ID = fmt.Sprintf("tc_%d_%d", iteration, i)
+			}
+			if err := o.runTool(ctx, pending[i], emit, &current); err != nil {
+				_ = emit(Event{Type: EventError, Error: audit.Redact(err.Error())})
+				return text.String(), err
+			}
 		}
 	}
 
@@ -179,28 +286,37 @@ func (o *Orchestrator) Run(ctx context.Context, messages []Message, calls []Tool
 	return text.String(), nil
 }
 
-func (o *Orchestrator) runTool(ctx context.Context, call ToolCall, emit func(Event) error) error {
+func (o *Orchestrator) runTool(
+	ctx context.Context, call ToolCall, emit func(Event) error, current *[]Message,
+) error {
 	if call.Name == "" {
 		return fmt.Errorf("%w: empty tool name", ErrInvalidRequest)
 	}
-	decision := o.policy.CanUseAI(call.Name, false)
+	readOnly := o.registry.IsReadOnly(call.Name)
+	decision := o.policy.CanUseAI(call.Name, readOnly)
 	if decision == policy.DecisionDeny {
 		o.record(call, "denied")
 		return ErrDenied
 	}
+	_ = emit(Event{Type: EventToolCall, Call: &call})
 	if decision == policy.DecisionConfirm {
 		if o.approval == nil {
 			o.record(call, "approval_missing")
 			return ErrApprovalRequired
 		}
 		_ = emit(Event{Type: EventApproval, Call: &call})
-		approved, err := o.approval(ctx, call)
+		answer, err := o.approval(ctx, call)
 		if err != nil {
 			return err
 		}
-		if !approved {
+		if !answer.Approved {
 			o.record(call, "rejected")
 			return ErrApprovalRequired
+		}
+		if answer.Remember {
+			if err := o.policy.RememberSessionApproval(call.Name); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -210,11 +326,29 @@ func (o *Orchestrator) runTool(ctx context.Context, call ToolCall, emit func(Eve
 	})
 	if err != nil {
 		o.record(call, "error")
-		return err
+		if ctx.Err() != nil {
+			return err
+		}
+		// A failed tool is data the model can react to, not a fatal turn.
+		result, _ = json.Marshal(map[string]string{"error": audit.Redact(err.Error())})
+	} else {
+		o.record(call, "allowed")
 	}
-	o.record(call, "allowed")
 
-	return emit(Event{Type: EventToolResult, Call: &call, Text: audit.Redact(string(result))})
+	handle := o.toolStore.Put(call.Name, result)
+	presentation := SanitizeToolOutput(string(result))
+	if len(presentation) > maxToolResultPresentation {
+		presentation = headTail(presentation, 2<<10, 6<<10)
+	}
+	content := fmt.Sprintf("[tool result id=%s]\n%s", handle, presentation)
+	*current = append(*current, Message{
+		Role:       "tool",
+		ToolCallID: call.ID,
+		ResultID:   handle,
+		Name:       call.Name,
+		Content:    content,
+	})
+	return emit(Event{Type: EventToolResult, Call: &call, Text: content})
 }
 
 func (o *Orchestrator) record(call ToolCall, decision string) {

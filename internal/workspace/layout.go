@@ -51,11 +51,12 @@ const (
 	DirectionVertical SplitDirection = "vertical"
 )
 
-// Pane is one terminal cell in a tab.
+// Pane is one terminal or SFTP cell in a tab.
 type Pane struct {
 	ID           string `json:"id"`
 	HostID       string `json:"host_id,omitempty"`
 	Title        string `json:"title,omitempty"`
+	Kind         string `json:"kind,omitempty"` // empty = terminal, "sftp" = file manager
 	Disconnected bool   `json:"disconnected,omitempty"`
 }
 

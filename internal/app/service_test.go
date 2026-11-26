@@ -55,6 +55,139 @@ func TestService_SettingsPersistence(t *testing.T) {
 	}
 }
 
+func TestService_HostCreateWithJump(t *testing.T) {
+	t.Parallel()
+
+	configDir := filepath.Join(t.TempDir(), "config")
+	service := NewServiceWithOptions(ServiceOptions{Version: "v1", ConfigDir: configDir})
+	if err := service.VaultCreate("master-password"); err != nil {
+		t.Fatalf("VaultCreate() error = %v", err)
+	}
+	t.Cleanup(service.VaultLock)
+
+	jump, err := service.HostCreate(HostInput{
+		Name: "jump", Addr: "10.0.0.1", Port: 22, User: "root", Password: "secret",
+	})
+	if err != nil {
+		t.Fatalf("HostCreate(jump) error = %v", err)
+	}
+	target, err := service.HostCreate(HostInput{
+		Name: "target", Addr: "10.0.0.2", Port: 22, User: "root", Password: "secret",
+		JumpIDs: []string{" ", jump.ID, jump.ID},
+	})
+	if err != nil {
+		t.Fatalf("HostCreate(target) error = %v", err)
+	}
+	if len(target.JumpIDs) != 1 || target.JumpIDs[0] != jump.ID {
+		t.Fatalf("JumpIDs = %v, want [%s]", target.JumpIDs, jump.ID)
+	}
+
+	if _, err := service.HostCreate(HostInput{
+		Name: "bad", Addr: "10.0.0.3", User: "root", Password: "secret",
+		JumpIDs: []string{"missing-id"},
+	}); err == nil {
+		t.Fatal("HostCreate(missing jump) error = nil")
+	}
+
+	inline, err := service.HostCreate(HostInput{
+		Name: "inline-target", Addr: "10.0.0.4", User: "root", Password: "secret",
+		Jumps: []JumpInput{{
+			Name: "inline-jump", Addr: "10.0.0.5", Port: 2222, User: "jumpuser", Password: "jumpsecret",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("HostCreate(inline jump) error = %v", err)
+	}
+	if len(inline.JumpIDs) != 1 {
+		t.Fatalf("inline JumpIDs = %v, want one hop", inline.JumpIDs)
+	}
+	saved, err := service.HostList()
+	if err != nil {
+		t.Fatalf("HostList() error = %v", err)
+	}
+	found := false
+	for _, item := range saved {
+		if item.ID == inline.JumpIDs[0] {
+			found = item.Name == "inline-jump" && item.Addr == "10.0.0.5" &&
+				item.Port == 2222 && item.User == "jumpuser"
+		}
+	}
+	if !found {
+		t.Fatalf("inline jump host was not saved correctly: %+v", saved)
+	}
+}
+
+func TestService_HostUpdate(t *testing.T) {
+	t.Parallel()
+
+	configDir := filepath.Join(t.TempDir(), "config")
+	service := NewServiceWithOptions(ServiceOptions{Version: "v1", ConfigDir: configDir})
+	if err := service.VaultCreate("master-password"); err != nil {
+		t.Fatalf("VaultCreate() error = %v", err)
+	}
+	t.Cleanup(service.VaultLock)
+
+	created, err := service.HostCreate(HostInput{
+		Name: "orig", Addr: "10.0.0.1", Port: 22, User: "u", Password: "p",
+	})
+	if err != nil {
+		t.Fatalf("HostCreate() error = %v", err)
+	}
+
+	// Blank credential fields keep the stored credential.
+	edited, err := service.HostUpdate(HostUpdateInput{
+		ID: created.ID, Name: "renamed", Addr: "10.0.0.2", Port: 2222, User: "u2",
+	})
+	if err != nil {
+		t.Fatalf("HostUpdate() error = %v", err)
+	}
+	if edited.Name != "renamed" || edited.Addr != "10.0.0.2" || edited.Port != 2222 || edited.User != "u2" {
+		t.Fatalf("HostUpdate() = %+v", edited)
+	}
+	if edited.AuthID != created.AuthID {
+		t.Fatalf("blank credential replaced AuthID: %s -> %s", created.AuthID, edited.AuthID)
+	}
+
+	// Providing a password replaces the credential.
+	replaced, err := service.HostUpdate(HostUpdateInput{
+		ID: created.ID, Name: "renamed", Addr: "10.0.0.2", User: "u2", Password: "new",
+	})
+	if err != nil {
+		t.Fatalf("HostUpdate(password) error = %v", err)
+	}
+	if replaced.AuthID == created.AuthID {
+		t.Fatal("HostUpdate(password) did not replace the credential")
+	}
+
+	// A host must not jump through itself.
+	if _, err := service.HostUpdate(HostUpdateInput{
+		ID: created.ID, Name: "renamed", Addr: "10.0.0.2", User: "u2",
+		JumpIDs: []string{created.ID},
+	}); err == nil {
+		t.Fatal("HostUpdate(self jump) error = nil")
+	}
+}
+
+func TestService_SettingsThemeDetails(t *testing.T) {
+	t.Parallel()
+
+	service := NewService("v1")
+	themes := service.SettingsThemeDetails()
+	if len(themes) != len(service.SettingsThemes()) {
+		t.Fatalf("SettingsThemeDetails() returned %d themes, want %d", len(themes), len(service.SettingsThemes()))
+	}
+	for i, theme := range themes {
+		if len(theme.Tokens) == 0 || theme.ANSI[15] == "" {
+			t.Fatalf("theme %d (%s) is incomplete: %+v", i, theme.Name, theme)
+		}
+	}
+	// 返回值是副本，前端修改不应污染内置主题。
+	themes[0].Tokens["bg"] = "#000000"
+	if service.SettingsThemeDetails()[0].Tokens["bg"] == "#000000" {
+		t.Fatal("SettingsThemeDetails() leaked a mutable built-in theme")
+	}
+}
+
 func TestService_SettingsWithoutConfigDir(t *testing.T) {
 	t.Parallel()
 

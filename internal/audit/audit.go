@@ -240,8 +240,10 @@ func (s *Store) Query(query Query) ([]Event, error) {
 		for decoder.More() {
 			var event Event
 			if err := decoder.Decode(&event); err != nil {
-				_ = file.Close()
-				return nil, fmt.Errorf("audit: decode %s: %w", name, err)
+				// A single truncated or corrupt record (for example after a
+				// crash mid-write) must not hide every other event: stop
+				// reading this file and keep what has already been collected.
+				break
 			}
 			if !matches(event, query) {
 				continue
@@ -321,23 +323,40 @@ func Export(events []Event, format string) ([]byte, error) {
 	}
 }
 
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|otp)\s*[:=]\s*\S+`),
-	regexp.MustCompile(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
+// secretRules are applied in order. Each rule knows how to replace one of
+// its matches: key=value rules keep their prefix so exports stay readable,
+// while block rules (PEM private keys) must be replaced wholesale because
+// they have no separator to preserve — a PEM body contains no ":" at all and
+// only an "=" base64 padding character near the very end, so trimming at the
+// first separator would leave almost the entire key in place.
+type secretRule struct {
+	pattern *regexp.Regexp
+	redact  func(match string) string
+}
+
+var secretRules = []secretRule{
+	{
+		pattern: regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|otp)\s*[:=]\s*\S+`),
+		redact: func(match string) string {
+			index := strings.IndexAny(match, ":=")
+			if index < 0 {
+				return "[redacted]"
+			}
+			return match[:index+1] + " [redacted]"
+		},
+	},
+	{
+		pattern: regexp.MustCompile(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
+		redact:  func(string) string { return "[redacted]" },
+	},
 }
 
 // Redact removes common secret shapes from free-form text before it is
 // included in an export or a user-visible summary.
 func Redact(text string) string {
 	value := text
-	for _, pattern := range secretPatterns {
-		value = pattern.ReplaceAllStringFunc(value, func(match string) string {
-			index := strings.IndexAny(match, ":=")
-			if index < 0 {
-				return "[redacted]"
-			}
-			return match[:index+1] + " [redacted]"
-		})
+	for _, rule := range secretRules {
+		value = rule.pattern.ReplaceAllStringFunc(value, rule.redact)
 	}
 	return value
 }

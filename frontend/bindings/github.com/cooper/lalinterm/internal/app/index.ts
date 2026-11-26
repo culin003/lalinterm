@@ -7,7 +7,16 @@ export {
 };
 
 export type {
+    AIAttachment,
+    AIConsent,
+    AIHistoryView,
+    AIProfileInput,
+    AIProfileView,
     HostInput,
+    HostTestResult,
+    HostUpdateInput,
     Info,
+    JumpInput,
+    ProxyInfo,
     VaultState
 } from "./models.js";

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 
 import type { LayoutNode, SplitDirection } from '../workspace/layout'
+import SftpFileManager from './SftpFileManager.vue'
 import TerminalPane from './TerminalPane.vue'
 
 defineOptions({ name: 'LayoutNodeView' })
@@ -16,6 +17,7 @@ const emit = defineEmits<{
   close: [paneId: string]
   ratio: [splitId: string, ratio: number]
   reconnect: [paneId: string]
+  sftp: []
 }>()
 
 const pane = computed(() => props.node.pane)
@@ -52,12 +54,15 @@ function onDividerDown(event: PointerEvent): void {
 
 <template>
   <div v-if="pane" class="layout-pane">
+    <SftpFileManager v-if="pane.kind === 'sftp'" :pane="pane" :tab-id="tabId" />
     <TerminalPane
+      v-else
       :pane="pane"
       :tab-id="tabId"
       @split="(direction) => emit('split', pane?.id ?? '', direction)"
       @close="emit('close', pane?.id ?? '')"
       @reconnect="emit('reconnect', pane?.id ?? '')"
+      @sftp="emit('sftp')"
     />
   </div>
   <div v-else-if="isSplit" class="layout-split" :class="`layout-split--${node.direction}`">
@@ -70,6 +75,7 @@ function onDividerDown(event: PointerEvent): void {
         @close="(id) => emit('close', id)"
         @ratio="(id, value) => emit('ratio', id, value)"
         @reconnect="(id) => emit('reconnect', id)"
+        @sftp="emit('sftp')"
       />
     </div>
     <div class="layout-split__divider" role="separator" @pointerdown="onDividerDown"></div>
@@ -82,6 +88,7 @@ function onDividerDown(event: PointerEvent): void {
         @close="(id) => emit('close', id)"
         @ratio="(id, value) => emit('ratio', id, value)"
         @reconnect="(id) => emit('reconnect', id)"
+        @sftp="emit('sftp')"
       />
     </div>
   </div>

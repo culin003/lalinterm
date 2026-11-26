@@ -2,10 +2,13 @@
 // workspace schema; the backend remains the authority for validation.
 export type SplitDirection = 'horizontal' | 'vertical'
 
+export type PaneKind = 'terminal' | 'sftp'
+
 export interface Pane {
   id: string
   host_id?: string
   title?: string
+  kind?: PaneKind
   disconnected?: boolean
 }
 
@@ -110,6 +113,7 @@ export function addTab(
   title: string,
   hostId: string,
   factory: IdFactory = defaultId,
+  kind?: PaneKind,
 ): { workspace: Workspace; tab: Tab } {
   const next = clone(workspace)
   if (next.tabs.length >= MAX_TABS) {
@@ -124,13 +128,35 @@ export function addTab(
     layout: {
       id: factory(),
       kind: 'pane',
-      pane: { id: factory(), host_id: hostId, title: resolvedTitle, disconnected: false },
+      pane: {
+        id: factory(),
+        host_id: hostId,
+        title: resolvedTitle,
+        ...(kind ? { kind } : {}),
+        disconnected: false,
+      },
     },
   }
 
   next.tabs.push(tab)
   next.active_tab_id = tab.id
   return { workspace: next, tab }
+}
+
+// SFTP 文件管理 tab：复用同一套布局模型，仅标记 pane 类型。
+export function addSftpTab(
+  workspace: Workspace,
+  title: string,
+  hostId: string,
+  factory: IdFactory = defaultId,
+): { workspace: Workspace; tab: Tab } {
+  return addTab(workspace, title, hostId, factory, 'sftp')
+}
+
+// 为同一主机的新 tab 生成标题：第一个用原名，后续追加「-序号」。
+export function nextTabTitle(tabs: Tab[], hostId: string, hostName: string): string {
+  const count = tabs.filter((tab) => tab.host_id === hostId).length
+  return count === 0 ? hostName : `${hostName}-${count + 1}`
 }
 
 export function removeTab(workspace: Workspace, tabId: string): Workspace {

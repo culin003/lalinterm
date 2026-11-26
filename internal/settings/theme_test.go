@@ -44,6 +44,27 @@ func TestBuiltinThemes(t *testing.T) {
 	}
 }
 
+func TestAllBuiltins(t *testing.T) {
+	t.Parallel()
+
+	all := AllBuiltins()
+	if len(all) != len(ListBuiltins()) {
+		t.Fatalf("AllBuiltins() returned %d themes", len(all))
+	}
+	for i, theme := range all {
+		if i > 0 && all[i-1].Name >= theme.Name {
+			t.Fatalf("AllBuiltins() not sorted: %v", all)
+		}
+		if err := theme.Validate(); err != nil {
+			t.Fatalf("theme %s invalid: %v", theme.Name, err)
+		}
+	}
+	all[0].Tokens["bg"] = "#000000"
+	if AllBuiltins()[0].Tokens["bg"] == "#000000" {
+		t.Fatal("AllBuiltins() exposed a shared token map")
+	}
+}
+
 func TestThemeValidation(t *testing.T) {
 	t.Parallel()
 

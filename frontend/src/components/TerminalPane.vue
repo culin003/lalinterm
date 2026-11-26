@@ -6,9 +6,27 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { Service as AppService } from '@bindings/github.com/cooper/lalinterm/internal/app'
 import { Events } from '@wailsio/runtime'
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { eventData } from '../lib/wailsEvent'
+import {
+  appendOutputTail,
+  commandFromRenderedLine,
+  detectPasswordPrompt,
+  isRecordableCommand,
+} from '../terminal/history'
+import { applyInputLine, initialInputLine, type InputLineState } from '../terminal/inputLine'
+import {
+  isSudoOnlyInput,
+  moveSuggestionIndex,
+  stripSudo,
+  suggestCommands,
+  type CommandSuggestion,
+} from '../terminal/suggestions'
+import ConfirmDialog from './ConfirmDialog.vue'
+import { useCommandHistoryStore } from '../stores/commandHistory'
+import { useSettingsStore } from '../stores/settings'
+import { useTerminalStore } from '../stores/terminal'
 import type { Pane } from '../workspace/layout'
 
 const props = defineProps<{
@@ -16,26 +34,171 @@ const props = defineProps<{
   tabId: string
 }>()
 
+// 分屏/关闭/重连事件保留在组件接口中，工具栏已从界面移除。
 const emit = defineEmits<{
   split: [direction: 'horizontal' | 'vertical']
   close: []
   reconnect: []
+  sftp: []
 }>()
+
+const terminalStore = useTerminalStore()
+const settingsStore = useSettingsStore()
+const commandHistory = useCommandHistoryStore()
+const textDecoder = new TextDecoder()
 
 const host = ref<HTMLDivElement | null>(null)
 const query = ref('')
+const searchVisible = ref(false)
+const searchInput = ref<HTMLInputElement | null>(null)
 const status = ref<'idle' | 'connecting' | 'connected' | 'disconnected'>(
   props.pane.disconnected ? 'disconnected' : 'idle',
 )
 const error = ref('')
+const contextMenu = ref<{ x: number; y: number } | null>(null)
+const linkDialog = ref<string | null>(null)
+
+// 常用命令提示：只跟踪当前输入前缀，按 Linux 常用命令过滤。
+const inputLine = ref<InputLineState>({ ...initialInputLine })
+const suggestions = ref<CommandSuggestion[]>([])
+const suggestionIndex = ref(0)
+const maxSuggestions = 7
+let suggestionSuppressed = false
+
+function confirmOpenLink(): void {
+  const uri = linkDialog.value
+  linkDialog.value = null
+  if (uri) window.open(uri, '_blank', 'noopener,noreferrer')
+}
 
 let terminal: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let searchAddon: SearchAddon | null = null
 let dataDisposable: { dispose(): void } | null = null
+let writeParsedDisposable: { dispose(): void } | null = null
 let unsubscribe: (() => void) | null = null
 let observer: ResizeObserver | null = null
 let resizeTimer: ReturnType<typeof setTimeout> | null = null
+let fitRaf = 0
+let fitFromLayoutDrag = false
+let suppressResize = false
+let suppressTimer: ReturnType<typeof setTimeout> | null = null
+let statsTimer: ReturnType<typeof setTimeout> | null = null
+let outputTail = ''
+let awaitingPassword = false
+// 一旦在命令名后输入空格，本行都不再提示；回车/Ctrl+C 后才重置。
+// 独立于输入行跟踪，即使跟踪中途失效也不会误弹提示。
+let argumentStage = false
+
+// 把当前 buffer 行数与连接状态上报给状态栏；输出高频时做节流。
+function reportStats(): void {
+  if (!terminal) return
+  terminalStore.report(props.pane.id, terminal.buffer.active.length, status.value)
+}
+
+function scheduleReport(): void {
+  if (statsTimer !== null) return
+  statsTimer = setTimeout(() => {
+    statsTimer = null
+    reportStats()
+  }, 200)
+}
+
+function sendInput(data: string): void {
+  void AppService.TerminalInput(props.pane.id, encodeInput(data)).catch((cause: unknown) => {
+    error.value = cause instanceof Error ? cause.message : String(cause)
+  })
+}
+
+function hasPrintableInput(data: string): boolean {
+  return Array.from(data).some((char) => {
+    const code = char.codePointAt(0) ?? 0
+    return code >= 0x20 && code !== 0x7f
+  })
+}
+
+function refreshSuggestions(): void {
+  if (
+    argumentStage ||
+    awaitingPassword ||
+    suggestionSuppressed ||
+    status.value !== 'connected' ||
+    !inputLine.value.tracking
+  ) {
+    suggestions.value = []
+    return
+  }
+  // 键入空格即进入参数阶段（sudo 之后的参数除外），立即关闭提示。
+  const commandText = stripSudo(inputLine.value.text).command.trimStart()
+  if (/\s/.test(commandText)) {
+    suggestions.value = []
+    return
+  }
+  suggestions.value = suggestCommands(inputLine.value.text, maxSuggestions)
+  suggestionIndex.value = 0
+}
+
+// 插入提示项：远端 Shell 维护命令行，先退格清掉已输入的前缀再写入完整命令。
+function acceptSuggestion(item: CommandSuggestion): void {
+  if (status.value !== 'connected') return
+  // sudo 前缀（含 -u user 等参数）要保留，只退掉真正的命令部分。
+  const { prefix, command } = stripSudo(inputLine.value.text)
+  const length = Array.from(command).length
+  suggestionSuppressed = true
+  argumentStage = true
+  suggestions.value = []
+  inputLine.value = { text: prefix + item.command, tracking: true }
+  terminal?.focus()
+  sendInput('\x7f'.repeat(length) + item.command)
+}
+
+// 提交时取出真正的命令：优先用跟踪到的输入行；
+// 跟踪因 Tab 补全/方向键失效时，从终端当前行去掉 shell 提示符兜底。
+function submittedCommand(): string {
+  if (inputLine.value.tracking) return inputLine.value.text
+  if (!terminal) return ''
+  const buffer = terminal.buffer.active
+  const lines: string[] = []
+  for (let row = buffer.cursorY; row >= 0 && lines.length < 4; row -= 1) {
+    const text = buffer.getLine(row)?.translateToString(true) ?? ''
+    lines.unshift(text)
+    if (/[$#>%]\s/.test(text)) break
+  }
+  return commandFromRenderedLine(lines.join(''))
+}
+
+// 终端键盘输入统一在这里分发；连接断开时按回车即可重连。
+function handleData(data: string): void {
+  if (status.value === 'disconnected' && props.pane.host_id && data === '\r') {
+    void connect()
+    return
+  }
+  terminalStore.focusPane(props.pane.id)
+  if (status.value !== 'connected') return
+
+  // 回车表示命令提交：记录前先取出当前输入行，随后 inputLine 会被重置。
+  const submitted = data.includes('\r') || data.includes('\n')
+  if (submitted && !awaitingPassword) {
+    const command = submittedCommand()
+    if (isRecordableCommand(command)) commandHistory.add(props.pane.host_id ?? '', command)
+  }
+  if (submitted || data.includes('\x03')) {
+    awaitingPassword = false
+    outputTail = ''
+    argumentStage = false
+  }
+
+  // 密码输入期间只转发按键，不更新输入行也不弹提示，避免密码进入本地状态。
+  if (awaitingPassword) {
+    sendInput(data)
+    return
+  }
+
+  if (hasPrintableInput(data)) suggestionSuppressed = false
+  inputLine.value = applyInputLine(inputLine.value, data)
+  refreshSuggestions()
+  sendInput(data)
+}
 
 function encodeInput(value: string): string {
   const bytes = new TextEncoder().encode(value)
@@ -55,19 +218,161 @@ function writeLine(text: string): void {
   terminal?.writeln(text)
 }
 
+function cursorStyle(value: string | undefined): 'block' | 'bar' | 'underline' {
+  return value === 'bar' || value === 'underline' ? value : 'block'
+}
+
+// 提示框跟随终端光标；光标接近底部时改为显示在光标上方。
+const suggestionStyle = computed<Record<string, string>>(() => {
+  const term = terminal
+  const hostEl = host.value
+  if (!term || !hostEl || suggestions.value.length === 0) return {} as Record<string, string>
+
+  const cellWidth = (term.element?.clientWidth ?? hostEl.clientWidth) / Math.max(term.cols, 1)
+  const cellHeight = (term.element?.clientHeight ?? hostEl.clientHeight) / Math.max(term.rows, 1)
+  const paneEl = hostEl.parentElement
+  const paneWidth = paneEl?.clientWidth ?? hostEl.clientWidth
+  const paneHeight = paneEl?.clientHeight ?? hostEl.clientHeight
+  const cursor = term.buffer.active
+  const boxHeight = 26 + Math.min(suggestions.value.length, maxSuggestions) * 30
+
+  let top = hostEl.offsetTop + (cursor.cursorY + 1) * cellHeight + 4
+  if (top + boxHeight > paneHeight - 8) {
+    top = hostEl.offsetTop + Math.max(0, cursor.cursorY * cellHeight - boxHeight)
+  }
+  const left = Math.min(
+    hostEl.offsetLeft + cursor.cursorX * cellWidth + 4,
+    Math.max(0, paneWidth - 300),
+  )
+  return { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
+})
+
+// 终端外观完全来自设置：主题色板与字体参数在设置变更时即时更新。
+function applyTerminalOptions(): void {
+  if (!terminal) return
+  terminal.options.theme = settingsStore.terminalColors
+  const config = settingsStore.settings?.terminal
+  if (config) {
+    terminal.options.fontFamily = config.font_family || "'JetBrains Mono', monospace"
+    terminal.options.fontSize = config.font_size || 14
+    terminal.options.lineHeight = config.line_height || 1.35
+    terminal.options.letterSpacing = config.letter_spacing ?? 0
+    terminal.options.cursorStyle = cursorStyle(config.cursor)
+    terminal.options.scrollback = config.scrollback || 1000
+  }
+  // 视图被 v-show 隐藏时不要 fit，避免发送 0×0 尺寸。
+  if (host.value && host.value.clientWidth > 0 && host.value.clientHeight > 0) fitAddon?.fit()
+}
+
+// 松手后的 fit 会改变 xterm 自身尺寸，反过来触发 ResizeObserver，形成
+// 「fit → 尺寸变化 → 再 fit」的连锁更新，表现为布局缓慢恢复。短暂屏蔽
+// 这段抖动，让最终尺寸只 reflow 一次。
+function holdResizeUpdates(): void {
+  suppressResize = true
+  if (suppressTimer) clearTimeout(suppressTimer)
+  suppressTimer = setTimeout(() => {
+    suppressResize = false
+    suppressTimer = null
+  }, 250)
+}
+
+// 合并同一帧内的多次尺寸变化：每帧最多 fit 一次。
+// fromLayoutDrag 表示这次 fit 由命令历史栏拖动结束触发，需要在完成后屏蔽抖动。
+function requestFit(fromLayoutDrag = false): void {
+  fitFromLayoutDrag ||= fromLayoutDrag
+  if (fitRaf) return
+  fitRaf = requestAnimationFrame(() => {
+    fitRaf = 0
+    if (!terminal || !fitAddon || !host.value) {
+      fitFromLayoutDrag = false
+      return
+    }
+    // 视图被 v-show 隐藏时尺寸为 0，跳过 fit。
+    if (host.value.clientWidth === 0 || host.value.clientHeight === 0) {
+      fitFromLayoutDrag = false
+      return
+    }
+    fitAddon.fit()
+    if (fitFromLayoutDrag) {
+      fitFromLayoutDrag = false
+      holdResizeUpdates()
+    }
+    if (resizeTimer) clearTimeout(resizeTimer)
+    resizeTimer = setTimeout(() => {
+      if (status.value === 'connected' && terminal) {
+        void AppService.TerminalResize(props.pane.id, terminal.rows, terminal.cols)
+      }
+    }, 120)
+  })
+}
+
 onMounted(() => {
   terminal = new Terminal({
-    fontFamily: "'JetBrains Mono', 'Noto Sans Mono', monospace",
-    fontSize: 13,
-    lineHeight: 1.35,
-    scrollback: 1000,
     cursorBlink: true,
-    theme: {
-      background: '#0f1117',
-      foreground: '#e7eaf3',
-      cursor: '#5b8cff',
-      selectionBackground: '#5b8cff55',
-    },
+    theme: settingsStore.terminalColors,
+  })
+  applyTerminalOptions()
+
+  // Ctrl+F 查找；Ctrl+Shift+C 复制；Esc 关闭搜索。
+  // 注意：Ctrl+Shift+V 不在这里处理——浏览器会触发 paste 事件，
+  // 由 xterm 自身的 Clipboard 逻辑经 onData 发送，手动处理会导致粘贴两次。
+  terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
+    // xterm 在 keydown 和 keyup 都会调用此处理器，只处理 keydown 避免操作执行两次。
+    if (event.type !== 'keydown') return true
+    const ctrl = event.ctrlKey || event.metaKey
+    const key = event.key.toLowerCase()
+    if (ctrl && key === 'f') {
+      event.preventDefault()
+      openSearch()
+      return false
+    }
+    if (ctrl && event.shiftKey && key === 'c') {
+      event.preventDefault()
+      void copySelection()
+      return false
+    }
+    if (event.key === 'Escape' && searchVisible.value) {
+      event.preventDefault()
+      closeSearch()
+      return false
+    }
+    // 空格表示开始输入参数：整行后续都不再提示；sudo 自身的参数除外。
+    // 不拦按键，空格仍交给远端 Shell。
+    if (event.key === ' ') {
+      if (!isSudoOnlyInput(inputLine.value.text)) argumentStage = true
+      suggestions.value = []
+    }
+    // 有提示时：Tab 采用高亮项（默认第一个），↑/↓ 切换，Esc 关闭。
+    if (event.key === 'Escape' && suggestions.value.length > 0) {
+      event.preventDefault()
+      suggestions.value = []
+      return false
+    }
+    if (event.key === 'Tab' && !ctrl && !event.altKey && suggestions.value.length > 0) {
+      event.preventDefault()
+      const item = suggestions.value[suggestionIndex.value] ?? suggestions.value[0]
+      if (item) acceptSuggestion(item)
+      return false
+    }
+    if (event.key === 'ArrowDown' && suggestions.value.length > 0) {
+      event.preventDefault()
+      suggestionIndex.value = moveSuggestionIndex(
+        suggestionIndex.value,
+        1,
+        suggestions.value.length,
+      )
+      return false
+    }
+    if (event.key === 'ArrowUp' && suggestions.value.length > 0) {
+      event.preventDefault()
+      suggestionIndex.value = moveSuggestionIndex(
+        suggestionIndex.value,
+        -1,
+        suggestions.value.length,
+      )
+      return false
+    }
+    return true
   })
 
   fitAddon = new FitAddon()
@@ -78,7 +383,7 @@ onMounted(() => {
     new WebLinksAddon((event, uri) => {
       if (!/^https?:\/\//i.test(uri)) return
       event.preventDefault()
-      if (window.confirm(`打开链接？\n${uri}`)) window.open(uri, '_blank', 'noopener,noreferrer')
+      linkDialog.value = uri
     }),
   )
 
@@ -87,23 +392,28 @@ onMounted(() => {
     fitAddon.fit()
   }
 
-  observer = new ResizeObserver(() => {
+  observer = new ResizeObserver((entries) => {
     if (!terminal || !fitAddon) return
-    fitAddon.fit()
-    if (resizeTimer) clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(() => {
-      if (status.value === 'connected') {
-        void AppService.TerminalResize(props.pane.id, terminal!.rows, terminal!.cols)
-      }
-    }, 120)
+    // 命令历史栏拖动期间暂停 fit：容器每帧都变宽/变窄，fit 会对整段
+    // scrollback 做 reflow，是拖动卡顿的主要来源。结束后统一补一次。
+    if (terminalStore.layoutResizing || suppressResize) return
+    // 视图被 v-show 隐藏时尺寸为 0，跳过 fit，避免给远端发送 0×0。
+    const rect = entries[0]?.contentRect
+    if (!rect || rect.width === 0 || rect.height === 0) return
+    // 下一帧再 fit，避免 fit 改变尺寸反过来触发观察循环。
+    requestFit()
   })
   if (host.value) observer.observe(host.value)
+  dataDisposable = terminal.onData(handleData)
+  // 本地回显、换行等不经过后端 chunk 的终端变化也在这里上报 buffer 行数。
+  writeParsedDisposable = terminal.onWriteParsed(() => scheduleReport())
 
   if (props.pane.host_id && !props.pane.disconnected) {
     void connect()
   } else {
-    writeLine(props.pane.disconnected ? '[已断开] 点击“重新连接”恢复会话。' : '[尚未连接主机]')
+    writeLine(props.pane.disconnected ? '[已断开] 按回车键重新连接。' : '[尚未连接主机]')
   }
+  reportStats()
 })
 
 async function connect(): Promise<void> {
@@ -118,6 +428,14 @@ async function connect(): Promise<void> {
       terminal.cols,
     )
     status.value = 'connected'
+    outputTail = ''
+    awaitingPassword = false
+    argumentStage = false
+    inputLine.value = { ...initialInputLine }
+    suggestionSuppressed = false
+    suggestions.value = []
+    suggestionIndex.value = 0
+    reportStats()
 
     unsubscribe?.()
     unsubscribe = Events.On('terminal:event', (wailsEvent: unknown) => {
@@ -130,7 +448,15 @@ async function connect(): Promise<void> {
       }>(wailsEvent)
       if (!data || data.pane_id !== props.pane.id || !terminal) return
       if (data.type === 'terminal.output' && data.chunk) {
-        terminal.write(decodeOutput(data.chunk.data))
+        const bytes = decodeOutput(data.chunk.data)
+        terminal.write(bytes)
+        outputTail = appendOutputTail(outputTail, textDecoder.decode(bytes))
+        if (detectPasswordPrompt(outputTail) && !awaitingPassword) {
+          awaitingPassword = true
+          suggestions.value = []
+          inputLine.value = { ...initialInputLine }
+        }
+        scheduleReport()
         void AppService.TerminalAck(props.pane.id, data.chunk.seq)
       } else if (data.type === 'terminal.title' && data.text) {
         document.title = data.text
@@ -140,36 +466,45 @@ async function connect(): Promise<void> {
         error.value = data.err
       } else if (data.type === 'terminal.disconnected') {
         status.value = 'disconnected'
-        writeLine('\r\n[已断开]')
+        writeLine('\r\n[已断开] 按回车键重新连接。')
+        reportStats()
       }
-    })
-
-    dataDisposable?.dispose()
-    dataDisposable = terminal.onData((data) => {
-      void AppService.TerminalInput(props.pane.id, encodeInput(data)).catch((cause: unknown) => {
-        error.value = cause instanceof Error ? cause.message : String(cause)
-      })
     })
   } catch (cause) {
     status.value = 'disconnected'
     error.value = cause instanceof Error ? cause.message : String(cause)
     writeLine(`[连接失败] ${error.value}`)
+    reportStats()
   }
 }
 
 function disconnect(): void {
   unsubscribe?.()
   unsubscribe = null
-  dataDisposable?.dispose()
-  dataDisposable = null
   void AppService.TerminalDisconnect(props.pane.id)
   status.value = 'disconnected'
+  outputTail = ''
+  awaitingPassword = false
+  argumentStage = false
+  suggestions.value = []
+  suggestionIndex.value = 0
+  inputLine.value = { ...initialInputLine }
+  suggestionSuppressed = false
+  reportStats()
 }
 
 onBeforeUnmount(() => {
   if (status.value === 'connected') disconnect()
   observer?.disconnect()
+  dataDisposable?.dispose()
+  dataDisposable = null
+  writeParsedDisposable?.dispose()
+  writeParsedDisposable = null
+  if (fitRaf) cancelAnimationFrame(fitRaf)
+  if (suppressTimer) clearTimeout(suppressTimer)
   if (resizeTimer) clearTimeout(resizeTimer)
+  if (statsTimer) clearTimeout(statsTimer)
+  terminalStore.remove(props.pane.id)
   terminal?.dispose()
   terminal = null
 })
@@ -181,6 +516,47 @@ watch(
   },
 )
 
+watch(
+  [() => settingsStore.settings?.terminal, () => settingsStore.terminalColors],
+  () => applyTerminalOptions(),
+  { deep: true },
+)
+
+// 命令历史栏拖动结束后，按最终尺寸 fit 一次，并把结果同步给远端。
+watch(
+  () => terminalStore.layoutResizeVersion,
+  () => {
+    if (!terminalStore.layoutResizing) requestFit(true)
+  },
+)
+
+// 右侧命令历史点击后，把命令写回本窗格但不发送回车，由用户自己决定何时执行。
+watch(
+  () => commandHistory.pending,
+  (pending) => {
+    if (!pending || pending.paneId !== props.pane.id || status.value !== 'connected') return
+    suggestionSuppressed = true
+    argumentStage = true
+    suggestions.value = []
+    const typed = Array.from(inputLine.value.text).length
+    inputLine.value = { text: pending.command, tracking: true }
+    terminal?.focus()
+    sendInput('\x7f'.repeat(typed) + pending.command)
+  },
+)
+
+function openSearch(): void {
+  searchVisible.value = true
+  void nextTick(() => searchInput.value?.focus())
+}
+
+function closeSearch(): void {
+  searchVisible.value = false
+  query.value = ''
+  searchAddon?.clearDecorations()
+  terminal?.focus()
+}
+
 function findNext(): void {
   if (query.value && searchAddon) searchAddon.findNext(query.value)
 }
@@ -188,36 +564,135 @@ function findNext(): void {
 function findPrevious(): void {
   if (query.value && searchAddon) searchAddon.findPrevious(query.value)
 }
+
+async function copySelection(): Promise<void> {
+  const text = terminal?.getSelection() ?? ''
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    // 复制后清空选中并归还焦点，避免焦点停在消失的菜单按钮上。
+    terminal?.clearSelection()
+    terminal?.focus()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause)
+  }
+}
+
+async function pasteText(): Promise<void> {
+  if (status.value !== 'connected') return
+  try {
+    const text = await navigator.clipboard.readText()
+    // 右键菜单会移除菜单按钮，先把焦点还给终端，再粘贴。
+    terminal?.focus()
+    // 交给 xterm 的 paste，复用它的换行转换与括号粘贴处理，和 Ctrl+Shift+V 一致。
+    if (text) terminal?.paste(text)
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause)
+  }
+}
+
+function openContextMenu(event: MouseEvent): void {
+  contextMenu.value = {
+    x: Math.min(event.clientX, window.innerWidth - 140),
+    y: Math.min(event.clientY, window.innerHeight - 130),
+  }
+}
+
+function menuFind(): void {
+  contextMenu.value = null
+  openSearch()
+}
+
+function menuCopy(): void {
+  contextMenu.value = null
+  void copySelection()
+}
+
+function menuPaste(): void {
+  contextMenu.value = null
+  void pasteText()
+}
+
+function menuSftp(): void {
+  contextMenu.value = null
+  emit('sftp')
+}
 </script>
 
 <template>
   <section class="terminal-pane" :aria-label="pane.title || '终端'">
-    <header class="pane-toolbar">
-      <span class="pane-title">{{ pane.title || '终端' }}</span>
-      <span class="pane-status" :class="`pane-status--${status}`">{{ status }}</span>
-      <div class="pane-actions">
-        <button type="button" title="水平分屏" @click="emit('split', 'horizontal')">⇔</button>
-        <button type="button" title="垂直分屏" @click="emit('split', 'vertical')">⇕</button>
-        <button
-          v-if="pane.host_id && status !== 'connected'"
-          type="button"
-          class="pane-reconnect"
-          @click="connect"
-        >
-          连接
-        </button>
-        <button v-if="status === 'connected'" type="button" @click="disconnect">断开</button>
-        <button type="button" title="关闭窗格" @click="emit('close')">×</button>
-      </div>
-    </header>
-
-    <div class="pane-search">
-      <input v-model="query" type="search" placeholder="搜索终端输出" @keydown.enter="findNext" />
+    <div v-if="searchVisible" class="pane-search">
+      <input
+        ref="searchInput"
+        v-model="query"
+        type="search"
+        placeholder="搜索终端输出 (Esc 关闭)"
+        @keydown.enter.prevent="findNext"
+        @keydown.esc.prevent="closeSearch"
+      />
       <button type="button" @click="findPrevious">上一个</button>
       <button type="button" @click="findNext">下一个</button>
+      <button type="button" title="关闭搜索" @click="closeSearch">×</button>
     </div>
 
     <p v-if="error" class="pane-error" role="alert">{{ error }}</p>
-    <div ref="host" class="terminal-host"></div>
+    <div ref="host" class="terminal-host" @contextmenu.prevent="openContextMenu"></div>
+
+    <div
+      v-if="suggestions.length > 0"
+      class="command-suggest"
+      :style="suggestionStyle"
+      role="listbox"
+      aria-label="常用命令提示"
+    >
+      <div class="command-suggest__hint">常用命令 · TAB 采用 · ↑↓ 选择 · Esc 关闭</div>
+      <button
+        v-for="(item, index) in suggestions"
+        :key="item.command"
+        type="button"
+        role="option"
+        :aria-selected="index === suggestionIndex"
+        class="command-suggest__item"
+        :class="{ 'command-suggest__item--active': index === suggestionIndex }"
+        @mousedown.prevent="acceptSuggestion(item)"
+      >
+        <span class="command-suggest__command">{{ item.command }}</span>
+        <span class="command-suggest__desc">{{ item.description }}</span>
+      </button>
+    </div>
+
+    <div
+      v-if="contextMenu"
+      class="context-menu-overlay"
+      @click="contextMenu = null"
+      @contextmenu.prevent="contextMenu = null"
+    >
+      <div
+        class="context-menu"
+        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+        @click.stop
+        @contextmenu.prevent
+      >
+        <button type="button" @click="menuFind">
+          查找 <span class="context-menu__key">Ctrl+F</span>
+        </button>
+        <button type="button" @click="menuCopy">
+          复制 <span class="context-menu__key">Ctrl+Shift+C</span>
+        </button>
+        <button type="button" @click="menuPaste">
+          粘贴 <span class="context-menu__key">Ctrl+Shift+V</span>
+        </button>
+        <button type="button" @click="menuSftp">SFTP</button>
+      </div>
+    </div>
+
+    <ConfirmDialog
+      v-if="linkDialog"
+      title="打开链接"
+      :message="`在浏览器中打开以下链接？\n${linkDialog}`"
+      confirm-label="打开"
+      @confirm="confirmOpenLink"
+      @cancel="linkDialog = null"
+    />
   </section>
 </template>

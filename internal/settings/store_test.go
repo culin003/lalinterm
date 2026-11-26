@@ -59,6 +59,12 @@ func TestStore_FillsMissingDefaults(t *testing.T) {
 		got.Advanced.LogLevel != defaults.Advanced.LogLevel {
 		t.Fatalf("defaults were not filled: %+v", got)
 	}
+	if got.AI.PreviewBeforeSend != defaults.AI.PreviewBeforeSend ||
+		got.AI.ContextLines != defaults.AI.ContextLines ||
+		got.AI.ApprovalMode != defaults.AI.ApprovalMode ||
+		got.AI.AllowCommandExecution != defaults.AI.AllowCommandExecution {
+		t.Fatalf("AI defaults were not filled: %+v", got.AI)
+	}
 }
 
 func TestStore_LoadMissingAndSave(t *testing.T) {

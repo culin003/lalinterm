@@ -164,7 +164,21 @@ func (r *RemoteFS) Remove(ctx context.Context, name string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// 目录必须用 RemoveDirectory，SFTP 的 REMOVE 只对文件生效。
+	if info, err := r.client.Lstat(name); err == nil && info.IsDir() {
+		return r.client.RemoveDirectory(name)
+	}
 	return r.client.Remove(name)
+}
+
+// Getwd returns the remote working directory.
+func (r *RemoteFS) Getwd() (string, error) {
+	return r.client.Getwd()
+}
+
+// Close releases the SFTP subsystem.
+func (r *RemoteFS) Close() error {
+	return r.client.Close()
 }
 
 func (r *RemoteFS) Chmod(ctx context.Context, name string, mode os.FileMode) error {
@@ -220,7 +234,7 @@ func (l *LocalFS) resolve(name string) (string, error) {
 	clean := filepath.Clean(name)
 	rel, err := filepath.Rel(l.root, clean)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("%w: %s escapes root", ErrInvalidPath, name)
+		return "", fmt.Errorf("%w: %s escapes root %s", ErrInvalidPath, name, l.root)
 	}
 	return clean, nil
 }

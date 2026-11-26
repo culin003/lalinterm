@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
 import {
+  addSftpTab,
   addTab,
   closePane,
   emptyWorkspace,
@@ -101,6 +102,17 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  function createSftpTab(title: string, hostId: string): Tab | null {
+    try {
+      const next = addSftpTab(workspace.value, title, hostId)
+      apply(next.workspace)
+      return next.tab
+    } catch (cause) {
+      handleError(cause)
+      return null
+    }
+  }
+
   function closeTab(tabId: string): void {
     apply(removeTab(workspace.value, tabId))
   }
@@ -147,6 +159,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     load,
     saveNow,
     createTab,
+    createSftpTab,
     closeTab,
     rename,
     activate,

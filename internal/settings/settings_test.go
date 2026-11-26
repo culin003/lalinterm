@@ -26,8 +26,17 @@ func TestDefault_ValidWithExpectedValues(t *testing.T) {
 	if got.Terminal.FontSize != 14 {
 		t.Fatalf("Default().Terminal.FontSize = %d, want 14", got.Terminal.FontSize)
 	}
+	if got.Terminal.HistoryMaxRecords != 1_000 {
+		t.Fatalf("Default().Terminal.HistoryMaxRecords = %d, want 1000", got.Terminal.HistoryMaxRecords)
+	}
 	if got.Behavior.AutoLockMinutes != 15 {
 		t.Fatalf("Default().Behavior.AutoLockMinutes = %d, want 15", got.Behavior.AutoLockMinutes)
+	}
+	if !got.AI.PreviewBeforeSend || got.AI.ContextLines != 50 || got.AI.ApprovalMode != "once" {
+		t.Fatalf("Default().AI = %+v", got.AI)
+	}
+	if got.AI.AllowCommandExecution {
+		t.Fatal("Default().AI.AllowCommandExecution must be false")
 	}
 	if got.Keybindings == nil {
 		t.Fatal("Default().Keybindings = nil, want non-nil map")
@@ -96,9 +105,49 @@ func TestSettings_Validate_TableDriven(t *testing.T) {
 			wantErr: ErrInvalidScrollback,
 		},
 		{
+			name:    "history limit at minimum",
+			mutate:  func(s *Settings) { s.Terminal.HistoryMaxRecords = 1 },
+			wantErr: nil,
+		},
+		{
+			name:    "history limit at maximum",
+			mutate:  func(s *Settings) { s.Terminal.HistoryMaxRecords = 10_000 },
+			wantErr: nil,
+		},
+		{
+			name:    "history limit below minimum",
+			mutate:  func(s *Settings) { s.Terminal.HistoryMaxRecords = 0 },
+			wantErr: ErrInvalidHistoryMax,
+		},
+		{
+			name:    "history limit above maximum",
+			mutate:  func(s *Settings) { s.Terminal.HistoryMaxRecords = 10_001 },
+			wantErr: ErrInvalidHistoryMax,
+		},
+		{
 			name:    "negative auto-lock",
 			mutate:  func(s *Settings) { s.Behavior.AutoLockMinutes = -1 },
 			wantErr: ErrInvalidAutoLock,
+		},
+		{
+			name:    "invalid AI context lines",
+			mutate:  func(s *Settings) { s.AI.ContextLines = 201 },
+			wantErr: ErrInvalidAI,
+		},
+		{
+			name:    "invalid AI approval mode",
+			mutate:  func(s *Settings) { s.AI.ApprovalMode = "sometimes" },
+			wantErr: ErrInvalidAI,
+		},
+		{
+			name:    "invalid AI redaction rule",
+			mutate:  func(s *Settings) { s.AI.RedactionRules = []string{" "} },
+			wantErr: ErrInvalidAI,
+		},
+		{
+			name:    "control char in AI profile id",
+			mutate:  func(s *Settings) { s.AI.DefaultProfileID = "a\nb" },
+			wantErr: ErrInvalidAI,
 		},
 	}
 

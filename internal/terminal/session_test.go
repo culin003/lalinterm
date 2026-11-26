@@ -322,6 +322,14 @@ func TestSession_Backpressure(t *testing.T) {
 	if !session.Flow().Paused() {
 		t.Fatal("Paused() = false")
 	}
+
+	// A read that was already in flight when the pause landed is processed
+	// rather than dropped, so send one warm-up buffer first. Once it has been
+	// handled the reader is parked on the pause, and every later send must be
+	// ignored.
+	fake.send("warm up")
+	time.Sleep(30 * time.Millisecond)
+
 	before := len(events.all())
 	fake.send("more data")
 	time.Sleep(30 * time.Millisecond)
@@ -329,42 +337,39 @@ func TestSession_Backpressure(t *testing.T) {
 		t.Fatalf("reader continued while paused: %d -> %d", before, after)
 	}
 
-	chunks := outputChunks(events.all())
-	if len(chunks) < 2 {
-		t.Fatalf("chunks = %d", len(chunks))
-	}
-	if err := session.Ack(chunks[0].Seq); err != nil {
-		t.Fatalf("Ack() error = %v", err)
-	}
-	output := waitOutputSeq(t, events, chunks[0].Seq+2)
-	if output.Chunk == nil || string(output.Chunk.Data) != "more dat" {
-		t.Fatalf("output after resume = %+v", output.Chunk)
-	}
+	// Resuming must deliver what was sent while paused: output is delayed by
+	// backpressure, never lost.
 	for _, chunk := range outputChunks(events.all()) {
 		_ = session.Ack(chunk.Seq)
 	}
+	waitOutputData(t, events, "more data")
 
+	// Ack again so the reader can reach the end of the streams.
+	for _, chunk := range outputChunks(events.all()) {
+		_ = session.Ack(chunk.Seq)
+	}
 	_ = fake.stdout.Close()
 	_ = fake.stderr.Close()
 	events.wait(t, EventDisconnected)
 }
 
-func waitOutputSeq(t *testing.T, events *sessionEvents, want uint64) Event {
+// waitOutputData waits until the published output chunks contain want.
+func waitOutputData(t *testing.T, events *sessionEvents, want string) {
 	t.Helper()
 
 	deadline := time.After(3 * time.Second)
-	var seen []uint64
+	var seen strings.Builder
 	for {
 		select {
 		case event := <-events.ch:
 			if event.Type == EventOutput && event.Chunk != nil {
-				seen = append(seen, event.Chunk.Seq)
-				if event.Chunk.Seq == want {
-					return event
+				seen.Write(event.Chunk.Data)
+				if strings.Contains(seen.String(), want) {
+					return
 				}
 			}
 		case <-deadline:
-			t.Fatalf("timed out waiting for output seq %d, saw %v", want, seen)
+			t.Fatalf("timed out waiting for output %q, saw %q", want, seen.String())
 		}
 	}
 }
@@ -583,5 +588,69 @@ func TestSession_WriteError(t *testing.T) {
 
 	if _, err := session.Write([]byte("x")); err == nil {
 		t.Fatal("Write() error = nil")
+	}
+}
+
+// TestSession_CloseWhilePaused reproduces the deadlock where a session that
+// stopped reading because of backpressure could never be closed: the reader
+// waited only for a resume or a context that never ends, and shutdown never
+// cleared the pause state.
+func TestSession_CloseWhilePaused(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeSSHSession()
+	session, _ := newTestSession(t, fake, func(opts *SessionOptions) {
+		// A publisher that never blocks: backpressure comes from nobody acking.
+		opts.Publisher = func(Event) {}
+		opts.FlowOptions = FlowOptions{
+			ChunkSize:  64,
+			Interval:   5 * time.Millisecond,
+			MaxPending: 64,
+		}
+	})
+
+	if err := session.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+
+	// Far more output than MaxPending, with no Ack from the UI.
+	fake.send(strings.Repeat("x", 4096))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !session.Flow().Paused() {
+		if time.Now().After(deadline) {
+			t.Fatal("flow never entered backpressure pause")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Close is called with a background context by the app layer, so nothing
+	// but shutdown itself can unblock the paused reader.
+	done := make(chan struct{})
+	go func() {
+		_ = session.Close()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close() deadlocked while the session was paused")
+	}
+}
+
+// TestSession_StartIsIdempotent ensures a second Start cannot spawn a second
+// set of reader goroutines.
+func TestSession_StartIsIdempotent(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeSSHSession()
+	session, _ := newTestSession(t, fake, nil)
+
+	if err := session.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if err := session.Start(context.Background()); err == nil {
+		t.Fatal("Start() twice error = nil, want an error")
 	}
 }

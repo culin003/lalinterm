@@ -14,12 +14,17 @@ export interface LayoutNode {
 }
 
 /**
- * Pane is one terminal cell in a tab.
+ * Pane is one terminal or SFTP cell in a tab.
  */
 export interface Pane {
     "id": string;
     "host_id"?: string;
     "title"?: string;
+
+    /**
+     * empty = terminal, "sftp" = file manager
+     */
+    "kind"?: string;
     "disconnected"?: boolean;
 }
 

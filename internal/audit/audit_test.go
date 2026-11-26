@@ -149,11 +149,45 @@ func TestStore_ValidationAndCorruption(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
-	if err := os.WriteFile(path, []byte("{broken\n"), 0o600); err != nil { //nolint:gosec // Test-owned path.
+
+	// A record that parses as JSON but decodes to nothing valid must not
+	// hide the events recorded before it: one bad line used to make Query
+	// fail forever, so the audit log became unreadable.
+	if err := store.Append(Event{Actor: ActorUser, Action: "connect", Result: "ok"}); err != nil {
+		t.Fatalf("Append() error = %v", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // Test-owned path.
+	if err != nil {
+		t.Fatalf("OpenFile() error = %v", err)
+	}
+	if _, err := f.WriteString(`{"actor":"user","action":"bad","time":"zzz"}` + "\n"); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	_ = f.Close()
+
+	events, err := store.Query(Query{})
+	if err != nil {
+		t.Fatalf("Query(corrupt record) error = %v", err)
+	}
+	if len(events) != 1 || events[0].Action != "connect" {
+		t.Fatalf("Query() = %+v, want the intact event", events)
+	}
+
+	// A file that is corrupt from the first byte yields no events but must
+	// still not fail the whole query.
+	corrupt := filepath.Join(t.TempDir(), "config", "audit.bin")
+	if err := os.MkdirAll(filepath.Dir(corrupt), 0o700); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(corrupt, []byte("{broken\n"), 0o600); err != nil { //nolint:gosec // Test-owned path.
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	if _, err := store.Query(Query{}); err == nil {
-		t.Fatal("Query(corrupt) error = nil")
+	other, err := NewStore(Options{Path: corrupt})
+	if err != nil {
+		t.Fatalf("NewStore() error = %v", err)
+	}
+	if events, err := other.Query(Query{}); err != nil || len(events) != 0 {
+		t.Fatalf("Query(only corrupt) = %+v, %v; want no events and no error", events, err)
 	}
 }
 
@@ -173,6 +207,33 @@ func TestRedactAndHash(t *testing.T) {
 	hashA := HashParams([]byte("a"))
 	if hashA != HashParams([]byte("a")) || hashA == HashParams([]byte("b")) {
 		t.Fatal("HashParams() is not stable and unique")
+	}
+}
+
+func TestRedactPEMPrivateKey(t *testing.T) {
+	t.Parallel()
+
+	// Realistic PEM body: base64 lines, "=" padding at the very end, no ":"
+	// anywhere — exactly the shape that defeated the old separator-based
+	// redaction.
+	input := "host key accepted\n" +
+		"-----BEGIN RSA PRIVATE KEY-----\n" +
+		"MIIEpAIBAAKCAQEAyFakeBase64BodyForRedactionTest000000000000000000\n" +
+		"0000000000000000000000000000000000000000000000000000000000000000\n" +
+		"00000000000000000000000000000000000000000000000000000000000000==\n" +
+		"-----END RSA PRIVATE KEY-----\n" //nolint:gosec // Test fixture for redaction.
+
+	redacted := Redact(input)
+	for _, secret := range []string{"MIIEpAIBAAKCAQEAyFake", "00000000000000000000"} {
+		if strings.Contains(redacted, secret) {
+			t.Fatalf("Redact() leaked PEM body %q: %q", secret, redacted)
+		}
+	}
+	if !strings.Contains(redacted, "host key accepted") {
+		t.Fatalf("Redact() removed surrounding text: %q", redacted)
+	}
+	if !strings.Contains(redacted, "[redacted]") {
+		t.Fatalf("Redact() = %q", redacted)
 	}
 }
 

@@ -24,14 +24,14 @@ type fakeProvider struct {
 	seen   []Message
 }
 
-func (f *fakeProvider) Stream(_ context.Context, messages []Message, emit func(string) error) error {
-	f.seen = messages
+func (f *fakeProvider) Stream(_ context.Context, req Request, emit func(Delta) error) (Result, error) {
+	f.seen = req.Messages
 	for _, delta := range f.deltas {
-		if err := emit(delta); err != nil {
-			return err
+		if err := emit(Delta{Text: delta}); err != nil {
+			return Result{}, err
 		}
 	}
-	return f.err
+	return Result{Text: strings.Join(f.deltas, "")}, f.err
 }
 
 func testRegistry(t *testing.T, p *policy.Set) *agent.Registry {
@@ -95,11 +95,16 @@ func TestRun_StreamingAndSanitization(t *testing.T) {
 		t.Fatalf("NewOrchestrator() error = %v", err)
 	}
 
-	messages := []Message{
-		{Role: "user", Content: "token=abc123 hello"},
-		{Role: "assistant", Content: "world"},
-	}
-	text, err := orchestrator.Run(context.Background(), messages, nil)
+	built := (ContextBuilder{}).Build(BuildInput{
+		System: "You are helpful.",
+		History: []Message{
+			{Role: "user", Content: "token=abc123 hello"},
+			{Role: "assistant", Content: "world"},
+		},
+		Profile: validProfile(),
+		Prefs:   DefaultPrefs(),
+	})
+	text, err := orchestrator.Run(context.Background(), built.Messages, nil)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -112,7 +117,7 @@ func TestRun_StreamingAndSanitization(t *testing.T) {
 	if events[len(events)-1].Type != EventDone {
 		t.Fatalf("final event = %+v", events[len(events)-1])
 	}
-	if len(provider.seen) != 2 || strings.Contains(provider.seen[0].Content, "abc123") {
+	if len(provider.seen) != 3 || strings.Contains(provider.seen[1].Content, "abc123") {
 		t.Fatalf("provider saw unsanitized messages: %+v", provider.seen)
 	}
 
@@ -145,6 +150,60 @@ func TestRun_ProviderErrors(t *testing.T) {
 	orchestrator.provider = many
 	if _, err := orchestrator.Run(context.Background(), []Message{{Role: "user", Content: "x"}}, nil); !errors.Is(err, ErrLimit) {
 		t.Fatalf("Run(too many events) error = %v", err)
+	}
+}
+
+type sequenceProvider struct {
+	calls int
+	seen  [][]Message
+}
+
+func (p *sequenceProvider) Stream(
+	_ context.Context, req Request, emit func(Delta) error,
+) (Result, error) {
+	p.calls++
+	p.seen = append(p.seen, req.Messages)
+	if p.calls == 1 {
+		return Result{ToolCalls: []ToolCall{{Name: "shell", Input: json.RawMessage(`{}`)}}}, nil
+	}
+	_ = emit(Delta{Text: "final"})
+	return Result{Text: "final"}, nil
+}
+
+func TestRunMultiTurnToolLoop(t *testing.T) {
+	t.Parallel()
+
+	provider := &sequenceProvider{}
+	registry := testRegistry(t, testPolicy(t, policy.ApprovalAlways))
+	store := NewToolResultStore()
+	orchestrator, err := NewOrchestrator(OrchestratorOptions{
+		Provider:  provider,
+		Registry:  registry,
+		Policy:    testPolicy(t, policy.ApprovalAlways),
+		ToolStore: store,
+	})
+	if err != nil {
+		t.Fatalf("NewOrchestrator() error = %v", err)
+	}
+
+	text, err := orchestrator.Run(context.Background(), []Message{{Role: "user", Content: "go"}}, nil)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if text != "final" || provider.calls != 2 {
+		t.Fatalf("text = %q, calls = %d", text, provider.calls)
+	}
+	if len(provider.seen) != 2 {
+		t.Fatalf("seen = %d rounds", len(provider.seen))
+	}
+	foundToolMessage := false
+	for _, message := range provider.seen[1] {
+		if message.Role == "tool" && message.Name == "shell" {
+			foundToolMessage = true
+		}
+	}
+	if !foundToolMessage || store.Len() != 1 {
+		t.Fatalf("tool result not fed back: seen=%+v store=%d", provider.seen[1], store.Len())
 	}
 }
 
@@ -190,9 +249,13 @@ func TestRun_ToolApproval(t *testing.T) {
 		wantError error
 	}{
 		{name: "missing approver", mode: policy.ApprovalOnce, wantError: ErrApprovalRequired},
-		{name: "rejected", mode: policy.ApprovalOnce, approval: func(context.Context, ToolCall) (bool, error) { return false, nil }, wantError: ErrApprovalRequired},
-		{name: "approved", mode: policy.ApprovalOnce, approval: func(context.Context, ToolCall) (bool, error) { return true, nil }},
-		{name: "denied", mode: policy.ApprovalDeny, approval: func(context.Context, ToolCall) (bool, error) { return true, nil }, wantError: ErrDenied},
+		{name: "rejected", mode: policy.ApprovalOnce, approval: func(context.Context, ToolCall) (ApprovalDecision, error) { return ApprovalDecision{}, nil }, wantError: ErrApprovalRequired},
+		{name: "approved", mode: policy.ApprovalOnce, approval: func(context.Context, ToolCall) (ApprovalDecision, error) {
+			return ApprovalDecision{Approved: true}, nil
+		}},
+		{name: "denied", mode: policy.ApprovalDeny, approval: func(context.Context, ToolCall) (ApprovalDecision, error) {
+			return ApprovalDecision{Approved: true}, nil
+		}, wantError: ErrDenied},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -227,7 +290,7 @@ func TestRun_ApprovalErrorAndAudit(t *testing.T) {
 	orchestrator, err := NewOrchestrator(OrchestratorOptions{
 		Provider: &fakeProvider{},
 		Registry: testRegistry(t, testPolicy(t, policy.ApprovalOnce)),
-		Approval: func(context.Context, ToolCall) (bool, error) { return false, sentinel },
+		Approval: func(context.Context, ToolCall) (ApprovalDecision, error) { return ApprovalDecision{}, sentinel },
 	})
 	if err != nil {
 		t.Fatalf("NewOrchestrator() error = %v", err)

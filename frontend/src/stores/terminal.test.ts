@@ -1,0 +1,66 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { useTerminalStore } from './terminal'
+
+describe('terminal store', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('reports and updates pane stats', () => {
+    const store = useTerminalStore()
+
+    store.report('pane-1', 10, 'connecting')
+    expect(store.panes['pane-1']).toEqual({ lines: 10, status: 'connecting' })
+
+    store.report('pane-1', 42, 'connected')
+    expect(store.panes['pane-1']).toEqual({ lines: 42, status: 'connected' })
+  })
+
+  it('removes pane stats on unmount', () => {
+    const store = useTerminalStore()
+
+    store.report('pane-1', 20, 'connected')
+    store.remove('pane-1')
+    expect(store.panes['pane-1']).toBeUndefined()
+  })
+
+  it('tracks the pane that last received input', () => {
+    const store = useTerminalStore()
+
+    store.focusPane('pane-1')
+    expect(store.focusedPaneId).toBe('pane-1')
+
+    store.focusPane('pane-2')
+    expect(store.focusedPaneId).toBe('pane-2')
+
+    store.remove('pane-2')
+    expect(store.focusedPaneId).toBe('')
+  })
+
+  it('tracks command history resize and notifies panes once per drag', () => {
+    const store = useTerminalStore()
+
+    expect(store.layoutResizing).toBe(false)
+    expect(store.layoutResizeVersion).toBe(0)
+
+    store.beginLayoutResize(800)
+    expect(store.layoutResizing).toBe(true)
+    expect(store.frozenLayoutWidth).toBe(800)
+
+    // 松手时直接冻结到最终宽度，避免终端容器先撑满全宽的中间态。
+    store.endLayoutResize(700)
+    expect(store.layoutResizing).toBe(false)
+    expect(store.frozenLayoutWidth).toBe(700)
+    expect(store.layoutResizeVersion).toBe(1)
+
+    // 重复结束（如 pointerup + pointercancel）不应多通知一次。
+    store.endLayoutResize(700)
+    expect(store.layoutResizeVersion).toBe(1)
+
+    // 布局稳定后解除冻结，尺寸不再变化。
+    store.clearLayoutFreeze()
+    expect(store.frozenLayoutWidth).toBeNull()
+  })
+})

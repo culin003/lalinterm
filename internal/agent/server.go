@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 )
 
 const maxLineBytes = MaxRequestBytes + 4096
@@ -108,6 +109,9 @@ func (s *Server) handle(ctx context.Context, line []byte) rpcResponse {
 		var params CallRequest
 		if err := json.Unmarshal(request.Params, &params); err != nil {
 			return rpcResponse{ID: request.ID, Error: "invalid params"}
+		}
+		if strings.TrimSpace(params.ClientID) == "" {
+			params.ClientID = "mcp"
 		}
 		result, err := s.registry.Call(ctx, params)
 		if err != nil {

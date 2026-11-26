@@ -22,6 +22,9 @@ type ServiceOptions struct {
 	ConfigDir string
 	// Emit optionally overrides Wails event emission (used in tests).
 	Emit func(name string, data any)
+	// EnableMCP starts the unix-socket MCP server on unlock. Only the
+	// desktop entrypoint enables it; tests stay isolated.
+	EnableMCP bool
 }
 
 // Service is the root Wails service exposed to the frontend.
@@ -43,6 +46,7 @@ func NewService(version string) *Service {
 func NewServiceWithOptions(opts ServiceOptions) *Service {
 	service := &Service{version: opts.Version, configDir: opts.ConfigDir}
 	service.rt = newRuntime(opts.ConfigDir, opts.Emit)
+	service.rt.enableMCP = opts.EnableMCP
 	if opts.ConfigDir != "" {
 		if store, err := workspace.NewStore(filepath.Join(opts.ConfigDir, "workspace.json")); err == nil {
 			service.workspaceStore = store
@@ -90,7 +94,13 @@ func (s *Service) SettingsLoad() (settings.Settings, error) {
 	if s.settingsStore == nil {
 		return settings.Default(), nil
 	}
-	return s.settingsStore.Load()
+	loaded, err := s.settingsStore.Load()
+	if err == nil {
+		s.rt.mu.Lock()
+		s.rt.aiAllowExec = loaded.AI.AllowCommandExecution
+		s.rt.mu.Unlock()
+	}
+	return loaded, err
 }
 
 // SettingsSave validates and persists settings.
@@ -98,10 +108,23 @@ func (s *Service) SettingsSave(value settings.Settings) error {
 	if s.settingsStore == nil {
 		return nil
 	}
-	return s.settingsStore.Save(value)
+	if err := s.settingsStore.Save(value); err != nil {
+		return err
+	}
+	s.rt.mu.Lock()
+	s.rt.aiAllowExec = value.AI.AllowCommandExecution
+	s.rt.mu.Unlock()
+	return nil
 }
 
 // SettingsThemes lists the built-in theme names.
 func (s *Service) SettingsThemes() []string {
 	return settings.ListBuiltins()
+}
+
+// SettingsThemeDetails returns the full built-in theme definitions so the
+// frontend can apply their color tokens and ANSI palette without duplicating
+// them. Returned values are copies and safe for the frontend to mutate.
+func (s *Service) SettingsThemeDetails() []settings.Theme {
+	return settings.AllBuiltins()
 }

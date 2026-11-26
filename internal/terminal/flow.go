@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/cooper/lalinterm/internal/safego"
 )
 
 const (
@@ -48,8 +50,8 @@ type FlowOptions struct {
 	// Publisher receives chunks in sequence order. It must not block or call
 	// back into the Flow synchronously.
 	Publisher func(Chunk)
-	// OnPause is called when backpressure starts and stops. It must be quick
-	// and non-blocking.
+	// OnPause is called when backpressure starts and stops. It must be quick,
+	// non-blocking, and must not call back into the Flow.
 	OnPause func(paused bool)
 }
 
@@ -67,6 +69,10 @@ type Flow struct {
 	publisher  func(Chunk)
 	onPause    func(bool)
 
+	// pauseMu serializes each pause transition together with its OnPause
+	// callback so the callbacks can never arrive out of order. Lock order is
+	// publishMu -> pauseMu -> mu; nothing acquires them in reverse.
+	pauseMu   sync.Mutex
 	publishMu sync.Mutex
 	mu        sync.Mutex
 
@@ -78,10 +84,11 @@ type Flow struct {
 	paused     bool
 	closed     bool
 
-	wake chan struct{}
-	stop chan struct{}
-	done chan struct{}
-	once sync.Once
+	wake      chan struct{}
+	drainWake chan struct{}
+	stop      chan struct{}
+	done      chan struct{}
+	once      sync.Once
 }
 
 // NewFlow creates a flow. A nil Publisher or OnPause callback is allowed.
@@ -115,10 +122,11 @@ func NewFlow(opts FlowOptions) (*Flow, error) {
 		onPause:    opts.OnPause,
 		buf:        make([]byte, 0, opts.ChunkSize),
 		wake:       make(chan struct{}, 1),
+		drainWake:  make(chan struct{}),
 		stop:       make(chan struct{}),
 		done:       make(chan struct{}),
 	}
-	go f.loop()
+	safego.Go("terminal.flow.loop", f.loop)
 
 	return f, nil
 }
@@ -221,9 +229,15 @@ func (f *Flow) Flush() error {
 	f.publishMu.Lock()
 	defer f.publishMu.Unlock()
 
+	// pauseMu makes "update the pause state + notify" one atomic step so a
+	// concurrent Ack can never resume in between and reorder the callbacks.
+	// It is released before publishing because the publisher may Ack
+	// synchronously.
+	f.pauseMu.Lock()
 	f.mu.Lock()
 	if len(f.buf) == 0 || f.closed {
 		f.mu.Unlock()
+		f.pauseMu.Unlock()
 		return nil
 	}
 	data := f.buf
@@ -245,6 +259,8 @@ func (f *Flow) Flush() error {
 	if pause && f.onPause != nil {
 		f.onPause(true)
 	}
+	f.pauseMu.Unlock()
+
 	if f.publisher != nil {
 		f.publisher(Chunk{Seq: seq, Data: data})
 	}
@@ -255,6 +271,9 @@ func (f *Flow) Flush() error {
 // Ack confirms all chunks up to and including seq. Pending bytes are then
 // released and backpressure is lifted below the low watermark.
 func (f *Flow) Ack(seq uint64) error {
+	f.pauseMu.Lock()
+	defer f.pauseMu.Unlock()
+
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
@@ -280,6 +299,11 @@ func (f *Flow) Ack(seq uint64) error {
 	resume := f.paused && f.pendingLen <= f.maxPending*3/4
 	if resume {
 		f.paused = false
+	}
+	if removed > 0 && f.pendingLen == 0 {
+		// Wake a Drain waiting for the backlog to empty.
+		close(f.drainWake)
+		f.drainWake = make(chan struct{})
 	}
 	f.mu.Unlock()
 
@@ -314,19 +338,18 @@ func (f *Flow) Drain(ctx context.Context) error {
 		ctx = context.Background()
 	}
 
-	ticker := time.NewTicker(2 * time.Millisecond)
-	defer ticker.Stop()
-
 	for {
 		f.mu.Lock()
 		pending := f.pendingLen
+		wake := f.drainWake
 		f.mu.Unlock()
 		if pending == 0 {
 			return nil
 		}
 
+		// Event-driven: Ack closes drainWake once the backlog is empty.
 		select {
-		case <-ticker.C:
+		case <-wake:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -337,9 +360,20 @@ func (f *Flow) Drain(ctx context.Context) error {
 // state. It is safe to call more than once.
 func (f *Flow) Close() error {
 	f.once.Do(func() {
+		f.pauseMu.Lock()
 		f.mu.Lock()
 		f.closed = true
+		resume := f.paused
+		f.paused = false
+		f.pendingLen = 0
+		// Wake any Drain waiting on the backlog we are about to drop.
+		close(f.drainWake)
+		f.drainWake = make(chan struct{})
 		f.mu.Unlock()
+		if resume && f.onPause != nil {
+			f.onPause(false)
+		}
+		f.pauseMu.Unlock()
 
 		close(f.stop)
 		<-f.done

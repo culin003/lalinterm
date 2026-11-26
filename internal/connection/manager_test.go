@@ -531,7 +531,7 @@ func TestKeepAlive_RetiresConnection(t *testing.T) {
 	}
 }
 
-func TestKeepAlive_Rejected(t *testing.T) {
+func TestKeepAlive_RejectedDoesNotRetire(t *testing.T) {
 	t.Parallel()
 
 	pool := &fakePool{}
@@ -541,6 +541,7 @@ func TestKeepAlive_Rejected(t *testing.T) {
 		opts.KeepAliveFailures = 1
 	})
 	pool.clients = []*fakeClient{newFakeClient()}
+	// 服务器不支持 keepalive 扩展，明确返回拒绝但连接健康。
 	pool.clients[0].keepAliveOK = false
 
 	lease, err := manager.Acquire(context.Background(), testTarget())
@@ -549,9 +550,17 @@ func TestKeepAlive_Rejected(t *testing.T) {
 	}
 	lease.Release()
 
-	event := recorder.waitStatus(t, StatusDisconnected)
-	if event.Err == nil {
-		t.Fatal("disconnect event has no error")
+	// 拒绝不应被当作失败：连接应仍然存活，不发生重拨或断开事件。
+	if stats := manager.Stats(); len(stats) != 1 || stats[0].Connections != 1 {
+		t.Fatalf("Stats() = %+v, want one live connection", stats)
+	}
+	if pool.callCount() != 1 {
+		t.Fatalf("dial count = %d, want 1", pool.callCount())
+	}
+	for _, event := range recorder.all() {
+		if event.Status == StatusDisconnected {
+			t.Fatalf("unexpected disconnect event: %+v", event)
+		}
 	}
 }
 
@@ -756,4 +765,37 @@ func TestChannel_CloseNilLease(t *testing.T) {
 	if err := channel.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
+}
+
+// TestAcquire_ReclaimsIdleGroupsAtCapacity keeps an idle group visible in
+// Stats() after a disconnect while guaranteeing idle groups can never
+// exhaust MaxGroups and break subsequent Acquire calls.
+func TestAcquire_ReclaimsIdleGroupsAtCapacity(t *testing.T) {
+	t.Parallel()
+
+	pool := &fakePool{}
+	manager, recorder := newTestManager(t, pool, func(opts *ManagerOptions) {
+		opts.MaxGroups = 1
+	})
+
+	first, err := manager.Acquire(context.Background(), testTarget())
+	if err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+	first.Release()
+
+	pool.client(0).failWait(errors.New("connection lost"))
+	recorder.waitStatus(t, StatusDisconnected)
+
+	if stats := manager.Stats(); len(stats) != 1 || stats[0].Connections != 0 {
+		t.Fatalf("Stats() = %+v, want the idle group to stay visible", stats)
+	}
+
+	other := testTarget()
+	other.Addr = "example.com:23"
+	second, err := manager.Acquire(context.Background(), other)
+	if err != nil {
+		t.Fatalf("Acquire() with a single idle group error = %v, want the slot reclaimed", err)
+	}
+	second.Release()
 }

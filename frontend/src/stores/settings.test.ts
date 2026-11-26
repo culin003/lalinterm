@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import type { Settings } from '@bindings/github.com/cooper/lalinterm/internal/settings'
+import type { Settings, Theme } from '@bindings/github.com/cooper/lalinterm/internal/settings'
 
 import { useSettingsStore, type SettingsApi } from './settings'
 
@@ -40,7 +40,41 @@ function sample(): Settings {
       command_timeout_sec: 30,
     },
     advanced: { log_level: 'warn' },
+    ai: {
+      preview_before_send: true,
+      context_lines: 50,
+      approval_mode: 'once',
+      allow_command_execution: false,
+    },
     keybindings: {},
+  }
+}
+
+function theme(name: string, bg: string, accent: string): Theme {
+  return {
+    name,
+    mode: 'dark',
+    tokens: { bg, fg: '#d8dee9', border: '#4c566a', accent },
+    ansi: [
+      '#000000',
+      '#bf616a',
+      '#a3be8c',
+      '#ebcb8b',
+      '#81a1c1',
+      '#b48ead',
+      '#88c0d0',
+      '#eceff4',
+      '#4c566a',
+      '#bf616a',
+      '#a3be8c',
+      '#ebcb8b',
+      '#81a1c1',
+      '#b48ead',
+      '#8fbcbb',
+      '#ffffff',
+    ],
+    cursor: '#88c0d0',
+    selection: '#88c0d055',
   }
 }
 
@@ -58,6 +92,9 @@ function memoryApi() {
     },
     async themes() {
       return ['nord', 'dracula']
+    },
+    async themeDetails() {
+      return [theme('nord', '#2e3440', '#88c0d0'), theme('dracula', '#282a36', '#bd93f9')]
     },
   }
   return {
@@ -116,9 +153,46 @@ describe('settings store', () => {
     expect(store.error).toBe('save failed')
   })
 
+  it('resolves the selected theme and derived terminal colors', async () => {
+    const store = useSettingsStore()
+    store.setApi(memoryApi().api)
+    await store.load()
+
+    expect(store.resolvedTheme.name).toBe('nord')
+    expect(store.scheme).toBe('dark')
+    expect(store.terminalColors.background).toBe('#2e3440')
+    expect(store.terminalColors.red).toBe('#bf616a')
+  })
+
   it('applies theme variables without a DOM', () => {
     const store = useSettingsStore()
     store.applyTheme(sample())
     expect(store.error).toBe('')
+  })
+
+  it('writes theme tokens to the document root when a DOM is available', async () => {
+    const properties = new Map<string, string>()
+    const dataset: Record<string, string> = {}
+    const fakeDocument = {
+      documentElement: {
+        dataset,
+        style: { setProperty: (name: string, value: string) => properties.set(name, value) },
+      },
+    }
+    const original = globalThis.document
+    // @ts-expect-error -- minimal DOM stub for the theme applier
+    globalThis.document = fakeDocument
+    try {
+      const store = useSettingsStore()
+      store.setApi(memoryApi().api)
+      await store.load()
+
+      expect(properties.get('--bg')).toBe('#2e3440')
+      expect(properties.get('--text')).toBe('#d8dee9')
+      expect(dataset['theme']).toBe('nord')
+      expect(dataset['scheme']).toBe('dark')
+    } finally {
+      globalThis.document = original
+    }
   })
 })

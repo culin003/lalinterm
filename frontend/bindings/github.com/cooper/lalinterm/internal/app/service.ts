@@ -28,7 +28,118 @@ import * as workspace$0 from "../workspace/models.js";
 import * as $models from "./models.js";
 
 /**
- * HostCreate saves a host and its password credential.
+ * AIApprovalRespond answers a pending approval request.
+ */
+export function AIApprovalRespond(id: string, approved: boolean, remember: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3432860232, id, approved, remember);
+}
+
+/**
+ * AICancel cancels a running turn. It is safe to call for an unknown ID.
+ */
+export function AICancel(turnID: string): $CancellablePromise<void> {
+    return $Call.ByID(1895845698, turnID);
+}
+
+/**
+ * AIChat starts one streaming turn for paneID. Events arrive on ai:event.
+ * A cloud profile requires a second call with consent=true after preview.
+ */
+export function AIChat(turnID: string, paneID: string, prompt: string, attachments: $models.AIAttachment[] | null, consent: boolean): $CancellablePromise<$models.AIConsent> {
+    return $Call.ByID(1754345934, turnID, paneID, prompt, attachments, consent);
+}
+
+/**
+ * AIConversationClear makes the AI forget paneID's conversation. The saved
+ * history on the AI page is not affected.
+ */
+export function AIConversationClear(paneID: string): $CancellablePromise<void> {
+    return $Call.ByID(509469936, paneID);
+}
+
+/**
+ * AIHistoryClear removes every saved turn.
+ */
+export function AIHistoryClear(): $CancellablePromise<void> {
+    return $Call.ByID(270178333);
+}
+
+/**
+ * AIHistoryDelete removes one saved turn.
+ */
+export function AIHistoryDelete(id: string): $CancellablePromise<void> {
+    return $Call.ByID(3986432747, id);
+}
+
+/**
+ * AIHistoryList returns saved turns, newest first.
+ */
+export function AIHistoryList(): $CancellablePromise<$models.AIHistoryView[] | null> {
+    return $Call.ByID(1252397816);
+}
+
+/**
+ * AIHistoryUpdateSummary edits the summary of one saved turn.
+ */
+export function AIHistoryUpdateSummary(id: string, summary: string): $CancellablePromise<void> {
+    return $Call.ByID(2495339183, id, summary);
+}
+
+/**
+ * AINoteGet returns the user-editable note for hostID, if any.
+ */
+export function AINoteGet(hostID: string): $CancellablePromise<string> {
+    return $Call.ByID(3321169120, hostID);
+}
+
+/**
+ * AINoteSet saves the note for hostID. An empty note removes it.
+ */
+export function AINoteSet(hostID: string, note: string): $CancellablePromise<void> {
+    return $Call.ByID(1206311756, hostID, note);
+}
+
+/**
+ * AIProfileCreate saves a new profile and returns its masked view.
+ */
+export function AIProfileCreate(input: $models.AIProfileInput): $CancellablePromise<$models.AIProfileView> {
+    return $Call.ByID(3551632645, input);
+}
+
+/**
+ * AIProfileDelete removes a profile by ID.
+ */
+export function AIProfileDelete(id: string): $CancellablePromise<void> {
+    return $Call.ByID(2916389474, id);
+}
+
+/**
+ * AIProfileList returns saved profiles with masked API keys.
+ */
+export function AIProfileList(): $CancellablePromise<$models.AIProfileView[] | null> {
+    return $Call.ByID(1224211017);
+}
+
+/**
+ * AIProfileUpdate replaces a profile. Blank credential fields keep the
+ * previously stored API key.
+ */
+export function AIProfileUpdate(input: $models.AIProfileInput): $CancellablePromise<$models.AIProfileView> {
+    return $Call.ByID(772654844, input);
+}
+
+/**
+ * HostAuthType reports how an existing host authenticates ("password" or "key").
+ * It never exposes the secret itself, only the credential type.
+ */
+export function HostAuthType(id: string): $CancellablePromise<string> {
+    return $Call.ByID(795874210, id);
+}
+
+/**
+ * HostCreate saves a host and its password credential. Inline jump hosts are
+ * persisted as regular hosts so the connection layer can reuse their
+ * credentials, and their IDs form the target's ordered jump chain.
  */
 export function HostCreate(input: $models.HostInput): $CancellablePromise<host$0.Host> {
     return $Call.ByID(1380376832, input);
@@ -49,6 +160,23 @@ export function HostList(): $CancellablePromise<host$0.Host[] | null> {
 }
 
 /**
+ * HostTest dials the proposed host (through any configured jump chain) without
+ * saving the host or its credentials. It reuses the same dial/verification path
+ * as TerminalConnect so a successful test predicts a working connection.
+ */
+export function HostTest(input: $models.HostInput): $CancellablePromise<$models.HostTestResult> {
+    return $Call.ByID(3001157232, input);
+}
+
+/**
+ * HostUpdate edits an existing host. Blank credential fields keep the stored
+ * credential; the jump chain is rebuilt from referenced + inline jumps.
+ */
+export function HostUpdate(input: $models.HostUpdateInput): $CancellablePromise<host$0.Host> {
+    return $Call.ByID(2742773141, input);
+}
+
+/**
  * Info returns static application metadata.
  */
 export function Info(): $CancellablePromise<$models.Info> {
@@ -60,6 +188,28 @@ export function Info(): $CancellablePromise<$models.Info> {
  */
 export function PromptRespond(id: string, accepted: boolean, answers: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(1367606589, id, accepted, answers);
+}
+
+/**
+ * ProxyList returns all active SOCKS5 proxies.
+ */
+export function ProxyList(): $CancellablePromise<$models.ProxyInfo[] | null> {
+    return $Call.ByID(96027346);
+}
+
+/**
+ * ProxyStart opens a SOCKS5 listener on a loopback address chosen by the OS.
+ * All traffic is forwarded through the given host (including its jump chain).
+ */
+export function ProxyStart(hostID: string): $CancellablePromise<$models.ProxyInfo> {
+    return $Call.ByID(3570304326, hostID);
+}
+
+/**
+ * ProxyStop closes one SOCKS5 listener and its SSH connection.
+ */
+export function ProxyStop(id: string): $CancellablePromise<void> {
+    return $Call.ByID(2067527598, id);
 }
 
 /**
@@ -77,10 +227,28 @@ export function SettingsSave(value: settings$0.Settings): $CancellablePromise<vo
 }
 
 /**
+ * SettingsThemeDetails returns the full built-in theme definitions so the
+ * frontend can apply their color tokens and ANSI palette without duplicating
+ * them. Returned values are copies and safe for the frontend to mutate.
+ */
+export function SettingsThemeDetails(): $CancellablePromise<settings$0.Theme[] | null> {
+    return $Call.ByID(2081659606);
+}
+
+/**
  * SettingsThemes lists the built-in theme names.
  */
 export function SettingsThemes(): $CancellablePromise<string[] | null> {
     return $Call.ByID(1983811817);
+}
+
+/**
+ * SftpDownload copies a remote file or directory into a local directory.
+ * Directories are transferred recursively; conflicts never silently overwrite.
+ * downloadID correlates progress events emitted on "sftp:progress".
+ */
+export function SftpDownload(downloadID: string, hostID: string, remotePath: string, localDir: string): $CancellablePromise<string> {
+    return $Call.ByID(2839337839, downloadID, hostID, remotePath, localDir);
 }
 
 /**
@@ -89,6 +257,65 @@ export function SettingsThemes(): $CancellablePromise<string[] | null> {
  */
 export function SftpList(hostID: string, path: string): $CancellablePromise<sftp$0.Entry[] | null> {
     return $Call.ByID(532267139, hostID, path);
+}
+
+/**
+ * SftpLocalList lists a local directory for the left pane of a file manager tab.
+ * An empty path means the current user's home directory. Entry paths are
+ * absolute inside the home root, matching what the frontend navigates with.
+ */
+export function SftpLocalList(path: string): $CancellablePromise<sftp$0.Entry[] | null> {
+    return $Call.ByID(1608859174, path);
+}
+
+/**
+ * SftpLocalMkdir creates a local directory (including parents).
+ */
+export function SftpLocalMkdir(dir: string): $CancellablePromise<void> {
+    return $Call.ByID(1494404977, dir);
+}
+
+/**
+ * SftpLocalRemove deletes a local file or directory tree.
+ */
+export function SftpLocalRemove(target: string): $CancellablePromise<void> {
+    return $Call.ByID(2173748686, target);
+}
+
+/**
+ * SftpLocalRename renames a local file or directory.
+ */
+export function SftpLocalRename(oldPath: string, newPath: string): $CancellablePromise<void> {
+    return $Call.ByID(421923988, oldPath, newPath);
+}
+
+/**
+ * SftpMkdir creates a remote directory (including parents).
+ */
+export function SftpMkdir(hostID: string, dir: string): $CancellablePromise<void> {
+    return $Call.ByID(3566530154, hostID, dir);
+}
+
+/**
+ * SftpRemove deletes a remote file or directory tree.
+ */
+export function SftpRemove(hostID: string, target: string): $CancellablePromise<void> {
+    return $Call.ByID(3723196231, hostID, target);
+}
+
+/**
+ * SftpRename renames a remote file or directory.
+ */
+export function SftpRename(hostID: string, oldPath: string, newPath: string): $CancellablePromise<void> {
+    return $Call.ByID(1823408337, hostID, oldPath, newPath);
+}
+
+/**
+ * SftpUpload copies a local file or directory into a remote directory.
+ * Directories are transferred recursively; transferID correlates progress events.
+ */
+export function SftpUpload(transferID: string, hostID: string, localPath: string, remoteDir: string): $CancellablePromise<string> {
+    return $Call.ByID(4126025614, transferID, hostID, localPath, remoteDir);
 }
 
 /**

@@ -1,6 +1,11 @@
 import { Service as AppService } from '@bindings/github.com/cooper/lalinterm/internal/app'
 import type { Host } from '@bindings/github.com/cooper/lalinterm/internal/host'
-import type { VaultState } from '@bindings/github.com/cooper/lalinterm/internal/app/models'
+import type {
+  HostInput,
+  HostTestResult,
+  HostUpdateInput,
+  VaultState,
+} from '@bindings/github.com/cooper/lalinterm/internal/app/models'
 import { Events } from '@wailsio/runtime'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
@@ -101,18 +106,44 @@ export const useSessionStore = defineStore('session', () => {
     hosts.value = (await AppService.HostList()) ?? []
   }
 
-  async function addHost(input: {
-    name: string
-    addr: string
-    port: number
-    user: string
-    password: string
-  }): Promise<Host | null> {
+  async function addHost(input: HostInput): Promise<Host | null> {
     error.value = ''
     try {
       const host = await AppService.HostCreate(input)
       await loadHosts()
       return host
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : String(cause)
+      return null
+    }
+  }
+
+  // 只返回凭据类型，不回传密码/私钥内容。
+  async function hostAuthType(id: string): Promise<string> {
+    try {
+      return await AppService.HostAuthType(id)
+    } catch {
+      return 'password'
+    }
+  }
+
+  async function updateHost(input: HostUpdateInput): Promise<Host | null> {
+    error.value = ''
+    try {
+      const host = await AppService.HostUpdate(input)
+      await loadHosts()
+      return host
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : String(cause)
+      return null
+    }
+  }
+
+  // 连接测试不保存主机/凭据；失败时把原因写入 error 供界面展示。
+  async function testHost(input: HostInput): Promise<HostTestResult | null> {
+    error.value = ''
+    try {
+      return await AppService.HostTest(input)
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : String(cause)
       return null
@@ -153,6 +184,9 @@ export const useSessionStore = defineStore('session', () => {
     lock,
     loadHosts,
     addHost,
+    hostAuthType,
+    updateHost,
+    testHost,
     removeHost,
     respondPrompt,
   }

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/cooper/lalinterm/internal/safego"
 )
 
 const (
@@ -37,6 +39,8 @@ var (
 	ErrAlreadyRunning = errors.New("tunnel: already running")
 	// ErrNotFound means the tunnel ID is unknown.
 	ErrNotFound = errors.New("tunnel: not found")
+	// ErrManagerClosed means the manager was closed and cannot start tunnels.
+	ErrManagerClosed = errors.New("tunnel: manager closed")
 	// ErrSOCKS means a SOCKS5 request was rejected.
 	ErrSOCKS = errors.New("tunnel: unsupported SOCKS5 request")
 )
@@ -156,10 +160,14 @@ type ManagerOptions struct {
 
 // Stats is a point-in-time tunnel snapshot.
 type Stats struct {
-	ID          string `json:"id"`
-	Type        Type   `json:"type"`
-	Status      Status `json:"status"`
-	BindAddr    string `json:"bind_addr"`
+	ID       string `json:"id"`
+	HostID   string `json:"host_id,omitempty"`
+	Type     Type   `json:"type"`
+	Status   Status `json:"status"`
+	BindAddr string `json:"bind_addr"`
+	// BoundAddr is the real listener address. It differs from BindAddr when a
+	// port of 0 was requested (the OS then chooses a free port).
+	BoundAddr   string `json:"bound_addr,omitempty"`
 	Connections int    `json:"connections"`
 	BytesIn     int64  `json:"bytes_in"`
 	BytesOut    int64  `json:"bytes_out"`
@@ -171,12 +179,13 @@ type tunnelRuntime struct {
 	cancel   context.CancelFunc
 	maxConns int
 
-	mu       sync.Mutex
-	client   SSHClient
-	listener net.Listener
-	conns    map[net.Conn]struct{}
-	status   Status
-	lastErr  string
+	mu        sync.Mutex
+	client    SSHClient
+	listener  net.Listener
+	boundAddr string
+	conns     map[net.Conn]struct{}
+	status    Status
+	lastErr   string
 
 	bytesIn  atomic.Int64
 	bytesOut atomic.Int64
@@ -191,6 +200,7 @@ type Manager struct {
 	publisher Publisher
 
 	mu      sync.Mutex
+	closed  bool
 	runTime map[string]*tunnelRuntime
 }
 
@@ -224,6 +234,10 @@ func (m *Manager) Start(ctx context.Context, cfg Config) error {
 	}
 
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return ErrManagerClosed
+	}
 	if _, exists := m.runTime[cfg.ID]; exists {
 		m.mu.Unlock()
 		return ErrAlreadyRunning
@@ -237,23 +251,33 @@ func (m *Manager) Start(ctx context.Context, cfg Config) error {
 		status:   StatusStarting,
 	}
 	m.runTime[cfg.ID] = runtime
+	// Add must happen inside the critical section so that any Stop/Close that
+	// observes this runtime in the map is guaranteed to Wait for a counter
+	// that is already non-zero.
+	runtime.wg.Add(1)
 	m.mu.Unlock()
 
 	m.publish(Event{ID: cfg.ID, Status: StatusStarting})
 	ready := make(chan error, 1)
-	runtime.wg.Add(1)
-	go func() {
+	safego.Go("tunnel.run", func() {
 		defer runtime.wg.Done()
 		_ = runtime.run(runCtx, m, ready)
-	}()
+	})
 
-	if err := <-ready; err != nil {
+	select {
+	case err := <-ready:
+		if err != nil {
+			m.removeRuntime(cfg.ID)
+			cancel()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		// Never block forever on ready: cancel the runtime and let run unwind.
 		m.removeRuntime(cfg.ID)
 		cancel()
-		return err
+		return ctx.Err()
 	}
-
-	return nil
 }
 
 // Stop closes one tunnel and waits for its goroutines.
@@ -296,6 +320,7 @@ func (m *Manager) Stats() []Stats {
 // Close stops all tunnels.
 func (m *Manager) Close() error {
 	m.mu.Lock()
+	m.closed = true
 	runtimes := make([]*tunnelRuntime, 0, len(m.runTime))
 	for _, runtime := range m.runTime {
 		runtime.cancel()
@@ -326,7 +351,7 @@ func (m *Manager) publish(event Event) {
 	}
 }
 
-func (r *tunnelRuntime) run(ctx context.Context, m *Manager, ready chan<- error) error {
+func (r *tunnelRuntime) run(ctx context.Context, m *Manager, ready chan<- error) (err error) {
 	backoff := initialBackoff
 	first := true
 	signaled := false
@@ -336,6 +361,15 @@ func (r *tunnelRuntime) run(ctx context.Context, m *Manager, ready chan<- error)
 			ready <- err
 		}
 	}
+	// Every exit path must release Start, including a panic: otherwise the
+	// caller blocks forever on <-ready.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			signal(fmt.Errorf("tunnel: panic: %v", recovered))
+			panic(recovered) // re-raise so safego logs it with a stack trace
+		}
+		signal(err)
+	}()
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
 			r.setStatus(StatusStopped, "")
@@ -476,7 +510,7 @@ func (r *tunnelRuntime) serve(ctx context.Context, listener net.Listener) error 
 		r.mu.Unlock()
 
 		r.wg.Add(1)
-		go func() {
+		safego.Go("tunnel.handleConn", func() {
 			defer r.wg.Done()
 			defer func() {
 				r.mu.Lock()
@@ -487,7 +521,7 @@ func (r *tunnelRuntime) serve(ctx context.Context, listener net.Listener) error 
 			if err := r.handleConn(ctx, client, conn); err != nil && ctx.Err() == nil {
 				r.setLastError(err.Error())
 			}
-		}()
+		})
 	}
 }
 
@@ -661,6 +695,9 @@ func (r *tunnelRuntime) setClient(client SSHClient, listener net.Listener) {
 	r.mu.Lock()
 	r.client = client
 	r.listener = listener
+	if listener != nil {
+		r.boundAddr = listener.Addr().String()
+	}
 	r.mu.Unlock()
 }
 
@@ -705,11 +742,17 @@ func (r *tunnelRuntime) snapshot() Stats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	bindAddr := r.boundAddr
+	if bindAddr == "" {
+		bindAddr = r.cfg.BindAddr
+	}
 	return Stats{
 		ID:          r.cfg.ID,
+		HostID:      r.cfg.HostID,
 		Type:        r.cfg.Type,
 		Status:      r.status,
 		BindAddr:    r.cfg.BindAddr,
+		BoundAddr:   bindAddr,
 		Connections: len(r.conns),
 		BytesIn:     r.bytesIn.Load(),
 		BytesOut:    r.bytesOut.Load(),

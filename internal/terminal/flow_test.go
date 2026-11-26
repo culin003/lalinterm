@@ -38,6 +38,67 @@ func (h *flowHarness) snapshot() ([]Chunk, []bool) {
 	return append([]Chunk(nil), h.chunks...), append([]bool(nil), h.pauses...)
 }
 
+// TestFlow_PauseCallbacksStayOrdered guards against a pause transition and
+// its OnPause callback being split by a concurrent Ack: the observer would
+// then be told "resumed" before "paused" and stay paused forever, which
+// blocks the session reader and deadlocks Close.
+func TestFlow_PauseCallbacksStayOrdered(t *testing.T) {
+	t.Parallel()
+
+	h := newFlowHarness()
+	flow, err := NewFlow(FlowOptions{
+		ChunkSize:  8,
+		Interval:   time.Hour, // explicit flushes keep the interleaving tight
+		MaxPending: 32,
+		Publisher:  h.publisher,
+		OnPause:    h.onPause,
+	})
+	if err != nil {
+		t.Fatalf("NewFlow() error = %v", err)
+	}
+	t.Cleanup(func() { _ = flow.Close() })
+
+	const iterations = 300
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for n := 0; n < iterations; n++ {
+				if _, err := flow.Write([]byte("abcdefgh")); err != nil {
+					return
+				}
+				_ = flow.Flush()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for n := 0; n < iterations; n++ {
+				chunks, _ := h.snapshot()
+				if len(chunks) == 0 {
+					continue
+				}
+				_ = flow.Ack(chunks[len(chunks)-1].Seq)
+			}
+		}()
+	}
+	wg.Wait()
+
+	_, pauses := h.snapshot()
+	if len(pauses) == 0 {
+		t.Fatal("no pause callbacks observed")
+	}
+	for i := 1; i < len(pauses); i++ {
+		if pauses[i] == pauses[i-1] {
+			t.Fatalf("pause callbacks arrived out of order: %v", pauses)
+		}
+	}
+	if want := flow.Paused(); pauses[len(pauses)-1] != want {
+		t.Fatalf("last callback = %v but flow.Paused() = %v (callbacks: %v)",
+			pauses[len(pauses)-1], want, pauses)
+	}
+}
+
 func TestFlow_BatchesAndSequence(t *testing.T) {
 	t.Parallel()
 

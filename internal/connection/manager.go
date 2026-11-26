@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/cooper/lalinterm/internal/safego"
 )
 
 const (
@@ -177,6 +179,10 @@ type group struct {
 	target  Target
 	conns   []*Conn
 	dialing chan struct{}
+	// dialers counts in-flight dials that will append to this group. A group
+	// is only removable when dialers is zero, so a slow dial can never end up
+	// owning a connection that is no longer reachable from m.groups.
+	dialers int
 }
 
 // Conn is one underlying SSH client tracked by a group.
@@ -275,8 +281,13 @@ func (m *Manager) acquire(ctx context.Context, target Target, forceNew bool) (*L
 		g := m.groups[key]
 		if g == nil {
 			if len(m.groups) >= m.maxGroups {
-				m.mu.Unlock()
-				return nil, fmt.Errorf("%w: %s", ErrTooManyGroups, key)
+				// Idle groups stay visible in Stats() after a disconnect, but
+				// they must not be able to exhaust the map: reclaim one before
+				// failing.
+				if !m.evictIdleGroupLocked() {
+					m.mu.Unlock()
+					return nil, fmt.Errorf("%w: %s", ErrTooManyGroups, key)
+				}
 			}
 			g = &group{key: key, target: target}
 			m.groups[key] = g
@@ -310,18 +321,24 @@ func (m *Manager) acquire(ctx context.Context, target Target, forceNew bool) (*L
 			wait = make(chan struct{})
 			g.dialing = wait
 		}
+		// Count this dial so retire/acquire never drop the group while a
+		// connection is still on its way into it, and snapshot the target so
+		// the dial and the event below do not read g.target unlocked.
+		g.dialers++
+		target := g.target
 		m.mu.Unlock()
 
-		m.publish(Event{Key: key, Target: g.target, Status: StatusConnecting})
-		conn, err := m.dialWithTimeout(ctx, g.target)
+		m.publish(Event{Key: key, Target: target, Status: StatusConnecting})
+		conn, err := m.dialWithTimeout(ctx, target)
 
 		m.mu.Lock()
+		g.dialers--
 		if wait != nil {
 			close(wait)
 			g.dialing = nil
 		}
 		if err != nil {
-			if len(g.conns) == 0 && g.dialing == nil {
+			if m.groupEmptyLocked(key, g) {
 				delete(m.groups, key)
 			}
 			m.mu.Unlock()
@@ -345,9 +362,32 @@ func (m *Manager) acquire(ctx context.Context, target Target, forceNew bool) (*L
 		m.startConn(conn)
 		m.mu.Unlock()
 
-		m.publish(Event{Key: key, Target: g.target, Status: StatusConnected})
+		m.publish(Event{Key: key, Target: target, Status: StatusConnected})
 		return newLease(conn), nil
 	}
+}
+
+// groupEmptyLocked reports whether g is an unreferenced, idle group that can
+// be dropped from m.groups. g must be the current map entry for key and the
+// caller must hold m.mu.
+func (m *Manager) groupEmptyLocked(key string, g *group) bool {
+	return len(g.conns) == 0 &&
+		g.dialing == nil &&
+		g.dialers == 0 &&
+		m.groups[key] == g
+}
+
+// evictIdleGroupLocked frees one map slot by dropping an unreferenced group.
+// It returns false when every group is still in use. The caller must hold
+// m.mu.
+func (m *Manager) evictIdleGroupLocked() bool {
+	for key, g := range m.groups {
+		if m.groupEmptyLocked(key, g) {
+			delete(m.groups, key)
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) dialWithTimeout(ctx context.Context, target Target) (*Conn, error) {
@@ -371,10 +411,10 @@ func (m *Manager) dialWithTimeout(ctx context.Context, target Target) (*Conn, er
 func (m *Manager) startConn(conn *Conn) {
 	if m.keepAlive > 0 {
 		m.wg.Add(1)
-		go m.keepAliveLoop(conn)
+		safego.Go("connection.keepAliveLoop", func() { m.keepAliveLoop(conn) })
 	}
 	m.wg.Add(1)
-	go m.waitLoop(conn)
+	safego.Go("connection.waitLoop", func() { m.waitLoop(conn) })
 }
 
 func (m *Manager) waitLoop(conn *Conn) {
@@ -396,16 +436,16 @@ func (m *Manager) keepAliveLoop(conn *Conn) {
 		case <-conn.stop:
 			return
 		case <-ticker.C:
-			ok, _, err := conn.client.SendRequest("keepalive@openssh.com", true, nil)
-			if err == nil && ok {
+			// 很多 SSH 服务器不支持 keepalive@openssh.com 扩展，会明确返回
+			// ok=false 但连接本身健康。只有真正的网络错误（err != nil）才算失败，
+			// 否则会误判并把活跃连接 retire 掉，导致终端"过一会自动断开"。
+			_, _, err := conn.client.SendRequest("keepalive@openssh.com", true, nil)
+			if err == nil {
 				failures = 0
 				continue
 			}
 			failures++
 			if failures >= m.keepAliveFailures {
-				if err == nil {
-					err = errors.New("keepalive rejected")
-				}
 				m.retire(conn, fmt.Errorf("connection: keepalive: %w", err))
 				return
 			}
@@ -424,7 +464,10 @@ func (m *Manager) retire(conn *Conn, cause error) {
 
 	g := conn.group
 	remaining := 0
+	var key string
+	var target Target
 	if g != nil {
+		key, target = g.key, g.target
 		index := -1
 		for i, candidate := range g.conns {
 			if candidate == conn {
@@ -446,10 +489,10 @@ func (m *Manager) retire(conn *Conn, cause error) {
 		return
 	}
 	if remaining > 0 {
-		m.publish(Event{Key: g.key, Target: g.target, Status: StatusDegraded, Err: cause})
+		m.publish(Event{Key: key, Target: target, Status: StatusDegraded, Err: cause})
 		return
 	}
-	m.publish(Event{Key: g.key, Target: g.target, Status: StatusDisconnected, Err: cause})
+	m.publish(Event{Key: key, Target: target, Status: StatusDisconnected, Err: cause})
 }
 
 // OpenChannel opens a channel on target, expanding the group once when the

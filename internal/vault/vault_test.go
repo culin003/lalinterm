@@ -995,3 +995,64 @@ func TestVault_ConcurrentUpdates(t *testing.T) {
 		t.Fatalf("counter = %d, want %d", got, workers*increments)
 	}
 }
+
+// TestVault_BackoffDoesNotHoldOperationLock pins the retry backoff to the
+// window outside opMu: sleeping while holding it would block Lock() — the
+// automatic lock is itself a security control — and every writer for up to
+// lockoutMax.
+func TestVault_BackoffDoesNotHoldOperationLock(t *testing.T) {
+	t.Parallel()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	opts := testOptions(t)
+	opts.Now = clock.Now
+	opts.Sleep = func(ctx context.Context, _ time.Duration) error {
+		close(entered)
+		<-release
+		return ctx.Err()
+	}
+
+	v, err := New(opts)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ctx := context.Background()
+	if err := v.Create(ctx, "password"); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	v.Lock()
+
+	// The third failure enters the backoff sleep, so the failing unlocks have
+	// to run in the background for the test to observe that window.
+	failed := make(chan error, 1)
+	go func() {
+		var err error
+		for i := 0; i < lockoutThreshold; i++ {
+			err = v.Unlock(ctx, "wrong")
+		}
+		failed <- err
+	}()
+
+	<-entered // the backoff sleep is now in progress
+
+	locked := make(chan struct{})
+	go func() {
+		v.Lock()
+		close(locked)
+	}()
+
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("Lock() blocked behind the unlock backoff")
+	}
+	close(release)
+
+	if err := <-failed; !errors.Is(err, ErrInvalidPassword) {
+		t.Fatalf("Unlock() error = %v, want ErrInvalidPassword", err)
+	}
+}

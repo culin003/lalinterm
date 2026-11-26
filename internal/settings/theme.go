@@ -116,6 +116,23 @@ func ListBuiltins() []string {
 	return names
 }
 
+// AllBuiltins returns copies of every built-in theme, sorted by name.
+// The copies are safe for callers to mutate (in particular the token map).
+func AllBuiltins() []Theme {
+	names := ListBuiltins()
+	themes := make([]Theme, 0, len(names))
+	for _, name := range names {
+		theme, err := Builtin(name)
+		if err != nil {
+			// ListBuiltins only returns names of validated built-ins, so this
+			// can only happen if the registry is changed incorrectly.
+			continue
+		}
+		themes = append(themes, theme)
+	}
+	return themes
+}
+
 // Builtin returns a copy of a built-in theme.
 func Builtin(name string) (Theme, error) {
 	for _, builtin := range builtinThemes {

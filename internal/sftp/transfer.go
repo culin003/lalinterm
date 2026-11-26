@@ -11,6 +11,8 @@ import (
 	"path"
 	"sync"
 	"time"
+
+	"github.com/cooper/lalinterm/internal/safego"
 )
 
 const (
@@ -35,11 +37,12 @@ const (
 	ConflictRename ConflictPolicy = "rename"
 )
 
-// Progress reports one transfer update.
+// Progress reports one transfer update. Speed is bytes transferred per second.
 type Progress struct {
 	Bytes int64  `json:"bytes"`
 	Total int64  `json:"total"`
 	Path  string `json:"path"`
+	Speed int64  `json:"speed"`
 	Done  bool   `json:"done"`
 }
 
@@ -163,7 +166,7 @@ func Transfer(ctx context.Context, source FileSystem, sourcePath string, destina
 	var wg sync.WaitGroup
 	for i := 0; i < opts.Concurrency; i++ {
 		wg.Add(1)
-		go func() {
+		safego.Go("sftp.copyWorker", func() {
 			defer wg.Done()
 			for task := range jobs {
 				if task.source.IsDir {
@@ -178,7 +181,7 @@ func Transfer(ctx context.Context, source FileSystem, sourcePath string, destina
 					return
 				}
 			}
-		}()
+		})
 	}
 
 	for _, task := range tasks {
@@ -229,10 +232,31 @@ func copyFile(ctx context.Context, source, destination FileSystem, task transfer
 
 	buffer := make([]byte, CopyBufferSize)
 	limited := &io.LimitedReader{R: &contextReader{ctx: ctx, reader: reader}, N: opts.MaxFileSize + 1}
-	written, err := io.CopyBuffer(writer, limited, buffer)
-	if err != nil {
-		_ = writer.Close()
-		return err
+	// 分块复制，每写一块就上报一次；reporter 内部按时间节流，
+	// 这样大文件在传输过程中也能持续产生进度事件。
+	var written int64
+	for {
+		n, readErr := limited.Read(buffer)
+		if n > 0 {
+			wn, writeErr := writer.Write(buffer[:n])
+			written += int64(wn)
+			reporter.add(int64(wn), final)
+			if writeErr != nil {
+				_ = writer.Close()
+				return writeErr
+			}
+			if wn != n {
+				_ = writer.Close()
+				return io.ErrShortWrite
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				_ = writer.Close()
+				return readErr
+			}
+			break
+		}
 	}
 	if written > opts.MaxFileSize {
 		_ = writer.Close()
@@ -256,7 +280,6 @@ func copyFile(ctx context.Context, source, destination FileSystem, task transfer
 		return err
 	}
 
-	reporter.add(written, final)
 	return nil
 }
 
@@ -343,15 +366,23 @@ func (p *progressReporter) add(bytes int64, name string) {
 	p.mu.Lock()
 	p.done += bytes
 	now := time.Now()
-	shouldSend := p.emit != nil && (p.done-p.lastSent >= 1<<20 || now.Sub(p.lastTime) >= progressInterval)
+	// 按时间节流（约 10 次/秒），不设字节阈值：小文件也能持续上报进度。
+	shouldSend := p.emit != nil && now.Sub(p.lastTime) >= progressInterval
+	var speed int64
+	var done, total int64
 	if shouldSend {
+		elapsed := now.Sub(p.lastTime).Seconds()
+		if elapsed > 0 {
+			speed = int64(float64(p.done-p.lastSent) / elapsed)
+		}
 		p.lastSent = p.done
 		p.lastTime = now
+		done, total = p.done, p.total
 	}
 	p.mu.Unlock()
 
 	if shouldSend {
-		p.emit(Progress{Bytes: p.done, Total: p.total, Path: name})
+		p.emit(Progress{Bytes: done, Total: total, Path: name, Speed: speed})
 	}
 }
 

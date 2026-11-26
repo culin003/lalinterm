@@ -2,7 +2,7 @@
 
 Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目标是把终端会话、SFTP、跳板、隧道、批量操作和 AI 辅助整合到一个工作区中。
 
-当前状态：**后端模块已接入 Wails 桌面应用，可完成解锁、主机管理、SSH 终端与 SFTP 浏览**。
+当前状态：**后端模块已接入 Wails 桌面应用，可完成解锁、主机管理、SSH 终端、SFTP 浏览，以及内置 AI 对话、工具审批与 MCP 接入**。
 
 ## 技术栈
 
@@ -16,9 +16,16 @@ Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目
 设计与规范：
 
 - [设计文档](docs/design.md)
+- [AI 接入与上下文工程方案](docs/ai-plan.md)
+- [MCP 接入说明](docs/mcp-setup.md)
+- [ADR 0005：AI Provider 抽象](docs/adr/0005-ai-provider-abstraction.md)
+- [ADR 0006：AI 上下文架构](docs/adr/0006-ai-context-architecture.md)
+- [ADR 0007：MCP 安全边界](docs/adr/0007-mcp-security-boundary.md)
 - [Go 代码规约](docs/coding-standards.md)
 - [开发环境说明](docs/dev-setup.md)
 - [ADR](docs/adr/)
+- [RDP 接入方案（规划，未实现）](docs/rdp-plan.md)
+- [ADR 0004：RDP 引擎选型](docs/adr/0004-rdp-web-wasm.md)
 
 ## 目录结构
 
@@ -98,10 +105,45 @@ cd frontend && npm run test
 1. 启动应用后首次创建主密码（用于加密本地 vault）。
 2. 在“主机”页填写地址、端口、用户名与密码并保存。
 3. 点击主机的“连接”：应用会建立 SSH 连接，首次连接需确认 host key 指纹。
-4. 在“终端”页输入命令，输出通过 seq/ack 流控显示；关闭窗格会释放会话。
+4. 在“终端”页输入命令，输出通过 seq/ack 流控显示；关闭窗格会释放会话。输入时会下拉提示 Linux 常用运维命令（含 `systemctl` 等），只在命令名阶段按第一个词匹配，输入空格后不再提示，按 `Tab` 采用第一个提示（也可用 `↑/↓` 选择或鼠标点击）；输入 `sudo` 后会按其后的第一个词继续提示命令。终端右侧是可拖动调宽的栏位，以“命令历史 / AI 助手”两个 Tab 展示；命令历史按主机持久化记录输入过的命令（跳过密码相关输入），点击记录会把命令写回终端，按回车执行，最大记录数在“设置 → 终端 → 历史命令上限”中配置（默认 1000，最大 10000）；AI 助手按当前连接隔离会话，可把建议命令写回本窗格，不自动执行。独立“AI”页只做 Provider 与偏好配置。
 5. 在“SFTP”页选择主机即可浏览远端目录（双击目录进入）。
 
-可选的真实 SSH 冒烟测试（不写入仓库凭据）：
+## AI 使用
+
+### 配置
+
+在独立“AI”页添加 Provider Profile：支持 OpenAI 兼容 Chat Completions（OpenAI / DeepSeek / vLLM / Ollama `/v1`）、OpenAI Responses（`/responses`，如讯飞星辰 `spark-x2.6`）与 Anthropic Messages。名称、Base URL、模型、超时、token 上限与上下文窗口都可配置；API Key 加密保存在 vault，列表只显示掩码。非本机端点需勾选“云端端点”，发送用户选中内容前会弹出预览并要求确认。
+
+### 终端右侧栏
+
+每个 SSH 连接的右侧栏以 Tab 展示“命令历史”和“AI 助手”。AI 助手按连接隔离会话：
+
+- 可粘贴终端选中内容，或显式“附加最近 N 行”（默认 50 行）；**不会自动发送完整 scrollback**。
+- 模型给出的命令可点击“插入终端”，只写回当前窗格，**不自动执行、不自动回车**。
+- 对话窗口只显示你的提问、模型回答和错误，不显示工具调用过程；需要你授权时才会出现审批卡片。
+- 同一窗格内的多轮对话会继承上下文：模型能看到本次解锁期间该窗格之前的问答。这些上下文只在内存中，不落盘，锁定即清；点击“清空”会同时清除模型看到的上下文。
+- 同一栏位可编辑“主机笔记”，加密保存到 vault。
+
+### 命令执行与审批
+
+默认**只建议不执行**。在“AI 配置”页开启“允许 AI 执行命令”后，工具调用仍逐次审批：
+
+- 模型需在参数中给出 `risk` 与 `reason`；审批卡片显示命令、风险等级、理由与目标主机。
+- 本地危险规则（删除、移动覆盖、更新安装、递归改权限、服务停止等）是硬兜底，模型判断不能覆盖。
+- 审批可选“允许一次”“允许并记住”（仅本次解锁会话）或“拒绝”。
+- `batch_command` 支持 `dry_run`，只返回计划不执行命令；受保护主机自动跳过。
+
+### 上下文与历史
+
+对话使用分层上下文预算：System 永不截断、工具输出外置/按需读取、接近上限时压缩为结构化会话状态。工具结果只保留最近若干个全文，更早的以句柄占位。
+
+对话历史只保存**用户问题与模型回答**，不保存终端选区、日志片段等附件；历史加密存于 vault，可在“AI”页查看、删除、清空和编辑摘要。
+
+### 外部 agent（MCP）
+
+先启动应用并解锁，再把 `lalinterm mcp` 配置为 stdio MCP server。socket 与 token 均为 0600，锁屏即撤销；外部工具调用与内置 AI 共用审批和审计（actor 为 `mcp`）。详见 [MCP 接入说明](docs/mcp-setup.md)。
+
+## 可选的真实 SSH 冒烟测试（不写入仓库凭据）
 
 ```bash
 LALINTERM_LIVE_SSH=1 LALINTERM_SSH_ADDR=host:port \
@@ -134,6 +176,9 @@ go test -run TestLiveSSH ./internal/app
 
 ## 说明
 
+- Linux 默认通过 XWayland（`GDK_BACKEND=x11`）运行。在 KDE Wayland 下 GTK 可能因输入法候选窗缩放被合成器断开而崩溃；需要原生 Wayland 时手动设置 `GDK_BACKEND=wayland`。
 - v1 不提供恢复密钥、不导入 `~/.ssh/config`、不做会话录制、不做自动更新。
+- 外部 agent 可通过 `lalinterm mcp` 接入（Unix socket + 0600 token；需先解锁应用，首期仅 Linux），工具调用与内置 AI 共用审批和审计，详见 [MCP 接入说明](docs/mcp-setup.md)。
+- v1.1 规划：以 IronRDP WASM + Go RDCleanPath 中间件接入 RDP（先 Linux），详见 [RDP 接入方案](docs/rdp-plan.md)；当前尚未实现。
 - 首次创建 vault 时会明确提示：忘记主密码将永久丢失数据。
 - 本项目不会记录终端完整输出、密码、OTP、私钥或 API Key。

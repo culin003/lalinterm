@@ -144,6 +144,15 @@ func (r *Registry) Register(tool Tool) error {
 	return nil
 }
 
+// IsReadOnly reports whether tool is marked read-only. Unknown tools are
+// treated as write operations so they never bypass approval.
+func (r *Registry) IsReadOnly(tool string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry, ok := r.tools[tool]
+	return ok && entry.ReadOnly
+}
+
 // List returns public tool definitions.
 func (r *Registry) List() []Tool {
 	r.mu.Lock()

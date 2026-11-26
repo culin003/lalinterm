@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/cooper/lalinterm/internal/policy"
+	"github.com/cooper/lalinterm/internal/safego"
 )
 
 // CommandSession is the subset of *ssh.Session needed for one-shot commands.
@@ -93,12 +94,12 @@ func RunCommands(ctx context.Context, targets []Target, command string, opts Com
 
 	for i := 0; i < min(opts.Concurrency, len(targets)); i++ {
 		wg.Add(1)
-		go func() {
+		safego.Go("broadcast.worker", func() {
 			defer wg.Done()
 			for index := range jobs {
 				results[index] = runOne(ctx, targets[index], command, opts)
 			}
-		}()
+		})
 	}
 
 	for i := range targets {
@@ -168,14 +169,14 @@ func runOne(ctx context.Context, target Target, command string, opts CommandOpti
 
 	started := time.Now()
 	done := make(chan error, 1)
-	go func() { done <- session.Run(command) }()
+	safego.Go("broadcast.runCommand", func() { done <- session.Run(command) })
 
 	select {
 	case err := <-done:
 		result.Duration = time.Since(started)
 		result.Stdout = stdout.String()
 		result.Stderr = stderr.String()
-		result.Truncated = stdout.truncated || stderr.truncated
+		result.Truncated = stdout.Truncated() || stderr.Truncated()
 		if err != nil {
 			var exit *exitError
 			if errors.As(err, &exit) {
@@ -188,7 +189,9 @@ func runOne(ctx context.Context, target Target, command string, opts CommandOpti
 		result.Duration = time.Since(started)
 		result.Stdout = stdout.String()
 		result.Stderr = stderr.String()
-		result.Truncated = stdout.truncated || stderr.truncated
+		// Run may still be writing on its own goroutine, so the flag has to
+		// be read under the writer's lock.
+		result.Truncated = stdout.Truncated() || stderr.Truncated()
 		result.Error = runCtx.Err().Error()
 		_ = session.Close()
 	}
@@ -239,6 +242,14 @@ func (w *limitedWriter) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.buffer.String()
+}
+
+// Truncated reports whether output exceeded the limit. It is safe to call
+// while a writer is still receiving data.
+func (w *limitedWriter) Truncated() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.truncated
 }
 
 func filterResults(results []Result, failureOnly bool) []Result {

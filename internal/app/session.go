@@ -10,6 +10,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/cooper/lalinterm/internal/connection"
+	"github.com/cooper/lalinterm/internal/safego"
 )
 
 // channelSession adapts a connection channel to terminal.SSHSession.
@@ -32,7 +33,7 @@ func newChannelSession(ch *connection.Channel) *channelSession {
 		requests: ch.Requests(),
 		exitCh:   make(chan struct{}),
 	}
-	go session.reqLoop()
+	safego.Go("channelSession.reqLoop", session.reqLoop)
 	return session
 }
 

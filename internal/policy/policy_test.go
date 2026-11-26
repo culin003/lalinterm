@@ -23,7 +23,14 @@ func TestDefaultAndNew(t *testing.T) {
 	if set.AIApproval() != ApprovalOnce || set.EditConflict() != "ask" {
 		t.Fatalf("defaults = %q %q", set.AIApproval(), set.EditConflict())
 	}
-	for _, command := range []string{"rm -rf /", "dd if=/dev/zero of=/dev/sda", "mkfs.ext4 /dev/sda1", "sudo shutdown -h now"} {
+	for _, command := range []string{
+		"rm -rf /", "rm -rf /var/log", "find /tmp -name '*.log' -delete",
+		"mv old /etc/config", "dd if=/dev/zero of=/dev/sda", "mkfs.ext4 /dev/sda1",
+		"fdisk /dev/sda", "mount /dev/sdb1 /mnt", "sudo shutdown -h now",
+		"apt-get upgrade -y", "chmod -R 777 /srv", "systemctl stop nginx",
+		"kill -9 1234", "git reset --hard", "docker system prune -a",
+		"iptables -F", "userdel bob", "crontab -r",
+	} {
 		if got := set.CheckCommand(command); got != DecisionConfirm {
 			t.Fatalf("CheckCommand(%q) = %q", command, got)
 		}
@@ -234,5 +241,36 @@ func TestChangeNotifications(t *testing.T) {
 		if _, ok := fields[field]; !ok {
 			t.Fatalf("missing change for %s", field)
 		}
+	}
+}
+
+func TestSessionApprovals(t *testing.T) {
+	t.Parallel()
+
+	set := Default()
+	if got := set.CanUseAI("shell", false); got != DecisionConfirm {
+		t.Fatalf("before remember = %q", got)
+	}
+	if err := set.RememberSessionApproval("shell"); err != nil {
+		t.Fatalf("RememberSessionApproval() error = %v", err)
+	}
+	if got := set.CanUseAI("shell", false); got != DecisionAllow {
+		t.Fatalf("after remember = %q", got)
+	}
+	if got := set.CanUseAI("exec_command", false); got != DecisionConfirm {
+		t.Fatalf("other tool = %q", got)
+	}
+	if err := set.RememberSessionApproval(" "); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("RememberSessionApproval(empty) error = %v", err)
+	}
+
+	set.ClearSessionApprovals()
+	if got := set.CanUseAI("shell", false); got != DecisionConfirm {
+		t.Fatalf("after clear = %q", got)
+	}
+
+	_ = set.SetAIApproval(ApprovalDeny)
+	if got := set.CanUseAI("shell", false); got != DecisionDeny {
+		t.Fatalf("deny overrides memory: %q", got)
 	}
 }

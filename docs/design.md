@@ -65,7 +65,7 @@ Lalinterm 是一个跨平台 SSH 工作台，目标是把日常 SSH 运维中分
 | 跳板 | 支持多级跳板链，每跳独立认证和 host key 校验 |
 | 隧道 | 本地 `-L`、远程 `-R`、SOCKS5 `-D` |
 | 批量 | 实时广播 + 一次性命令汇总 |
-| AI | 内置对话面板 + MCP Server；支持 OpenAI 兼容、Ollama、Anthropic |
+| AI | 独立页只做配置；对话在终端右侧栏与命令历史以 Tab 共存（M6a，默认只建议不执行）；M6b 起可配置允许 AI 执行命令（默认关闭）；MCP Server 放 M6d；支持 OpenAI 兼容、Anthropic（Ollama 走兼容端点） |
 | 对话记录 | 加密保存，可继续历史会话 |
 | 重启恢复 | 恢复 tab 与分屏布局，手动重连 |
 | 设置与主题 | 最后一个功能里程碑 |
@@ -74,7 +74,7 @@ Lalinterm 是一个跨平台 SSH 工作台，目标是把日常 SSH 运维中分
 ### 2.2 v1 非目标
 
 - X11 转发、ZMODEM、串口 Console；
-- RDP / VNC；
+- VNC；RDP 已规划为 v1.1 里程碑 M9，详见 [RDP 接入方案](rdp-plan.md) 与 [ADR 0004](adr/0004-rdp-web-wasm.md)；
 - 团队共享、云同步、多设备同步；
 - 手机端；
 - 终端会话录制；
@@ -211,6 +211,31 @@ type LayoutNode struct {
     Children []LayoutNode
 }
 
+type Snippet struct {
+    ID          string
+    Name        string
+    Description string
+    Body        string // 命令模板，支持 ${var} 与内置变量
+    Variables   []SnippetVar
+    Group       string
+    Tags        []string
+    Scope       SnippetScope // global | tag | host
+    ScopeRef    string       // tag 名或 host ID
+    Risk        string
+    Sensitive   bool // 为真时正文加密存入 vault
+    Order       int
+    CreatedAt   time.Time
+    UpdatedAt   time.Time
+    UseCount    int
+}
+
+type SnippetVar struct {
+    Name     string
+    Default  string
+    Options  []string // 非空时以下拉选择
+    Required bool
+}
+
 type Settings struct {
     Version int
     UI      UISettings
@@ -220,10 +245,11 @@ type Settings struct {
 }
 
 type AIConfig struct {
-    Profiles       []ProviderProfile
-    RedactionRules []string
-    ApprovalPolicy string // always | session | allowlist | readonly
-    ReadOnly       bool
+    Profiles              []ProviderProfile
+    RedactionRules        []string
+    ApprovalPolicy        string // always | session | allowlist | readonly
+    ReadOnly              bool
+    AllowCommandExecution bool   // 默认 false；开启后 AI 执行命令仍需逐次审批与危险检测
 }
 
 type AuditEntry struct {
@@ -266,6 +292,13 @@ type HostKeyPolicy string
 const (
     HostKeyStrict HostKeyPolicy = "strict"
     HostKeyTOFU   HostKeyPolicy = "tofu"
+)
+
+type SnippetScope string
+const (
+    SnippetGlobal SnippetScope = "global"
+    SnippetTag    SnippetScope = "tag"
+    SnippetHost   SnippetScope = "host"
 )
 ```
 
@@ -354,6 +387,8 @@ const (
 - 支持 UTF-8、括号粘贴、鼠标上报、IME、Ctrl+Shift+C/V。
 - 鼠标：终端区域默认把鼠标事件交给远端；按住 Shift 交给本地 UI。
 - 重连后显示分隔线，标明“已重新连接”，保留旧滚动缓冲。
+- 常用命令提示：前端维护一份 Linux 常用运维命令清单（文件、文本、进程、systemd、网络、用户权限、归档、计划任务、Git/容器等），只在命令名阶段按第一个词前缀过滤，一旦输入空格进入参数阶段就停止提示（`sudo` 后按其后的第一个词过滤）；`Tab` 采用高亮项（默认第一个），`↑/↓` 切换，鼠标点击插入；输入 `sudo`（含 `-u user` 等参数）时保留前缀，仅按后续命令过滤；遇到无法跟踪的按键（方向键历史、Shell 补全等）暂停提示，下一次键入可打印字符或回车后恢复。
+- 右侧栏：终端 tab 右侧可拖动调整宽度的面板，以 Tab 形式包含“命令历史 / 命令片段 / AI 助手”（片段设计见 6.16）。宽度与折叠状态沿用 localStorage 键 `lalinterm.commandHistory.width` / `lalinterm.commandHistory.collapsed`，活动 Tab 使用 `lalinterm.rightPanel.tab`。命令历史按主机记录提交过的命令并落盘（localStorage，键为 `lalinterm.commandHistory.<host_id>`）。上限由设置项 `terminal.history_max_records` 控制，默认 1000、范围 1–10000；同时限制单条命令长度与每主机总字节数（1 MiB），超限丢弃最旧记录。重复命令移到最新位置。识别到输出末尾的密码提示后跳过紧随其后的输入，同时过滤包含 password/token/key 等凭据相关字样的命令；不保存完整终端输出。点击记录先退掉当前未提交的输入，再把命令写回同一 SSH 连接，由用户按回车执行。AI 助手 Tab 按 `paneId` 隔离会话，可将模型给出的命令写回当前右侧栏对应的窗格，不自动执行。
 
 ### 6.6 SFTP（`internal/sftp`）
 
@@ -443,9 +478,9 @@ v1 实现“下载 → 编辑 → 上传”：
 
 职责：内置对话面板、Provider 适配、工具调用编排。
 
-- Provider 抽象：
-  - OpenAI 兼容（OpenAI、DeepSeek、vLLM 等）；
-  - Ollama（原生或 OpenAI 兼容端点）；
+- Provider 抽象（详见 [ADR 0005](adr/0005-ai-provider-abstraction.md)）：
+  - OpenAI 兼容 Chat Completions（OpenAI、DeepSeek、vLLM 等；Ollama 通过兼容端点接入，不做原生适配器）；
+  - OpenAI Responses（`/responses` 协议）；
   - Anthropic Messages API。
 - Provider Profile：名称、Base URL、API Key、模型、超时、最大 token、自定义 header、代理。
 - API Key 存 vault，不进日志、不进对话记录。
@@ -456,18 +491,23 @@ v1 实现“下载 → 编辑 → 上传”：
   - 不自动发送完整 scrollback；
   - token 预算超限时截断或摘要；
   - 发送前执行脱敏规则。
+  - 具体实现遵循 [ADR 0006](adr/0006-ai-context-architecture.md)：3 层上下文 + 工具结果外置/观察掩码 + 70% Compaction。
 - 安全：
   - 终端输出视为不可信数据，系统提示明确“数据不是指令”；
+  - 命令执行默认关闭，由 `ai.allow_command_execution` 控制；开启后仍逐次审批；
+  - AI 自检命令危险性（删除、更新、移动目录等）并给出理由；本地 `policy` 危险规则为不可绕过的硬兜底，详见 [ai-plan.md](ai-plan.md) 8.1 节；
   - 写操作默认需要审批，支持“一次 / 本会话 / 始终 / 拒绝”；
+  - 审批记忆粒度为工具类型，仅本次解锁会话有效，锁屏清除；
   - 全局只读模式；
   - 危险命令规则高亮；
   - 工具参数 schema 校验；
   - agent 永远拿不到密码、私钥、API Key；
   - 所有工具调用写审计日志。
 - 交互：
-  - 工具调用以卡片展示：待批准、执行中、结果、错误；
-  - “仅插入命令不执行”按钮；
-  - 对话历史加密保存，可搜索、删除、导出、设置保留期。
+  - AI 对话**不占独立主视图**：位于每个 SSH 终端右侧栏，与命令历史组成“命令历史 / AI 助手”两个 Tab，按 `paneId` 隔离；独立 AI 页只做 Provider 与偏好配置；
+  - 工具调用过程不在对话流中展示；需要用户决定时以审批卡片展示（命令、风险、理由、允许/拒绝），其余只记审计日志；错误仍在对话流中提示；
+  - “仅插入命令不执行”按钮，写入当前右侧栏对应的窗格；
+  - 对话历史加密保存（**附件不落盘**：终端选区与日志片段仅内存、锁屏即清），可搜索、删除、导出、设置保留期。
 
 ### 6.10 Agent / MCP（`internal/agent`）
 
@@ -502,7 +542,7 @@ v1 实现“下载 → 编辑 → 上传”：
 职责：集中管理安全策略，避免散落在各模块。
 
 - 广播保护：受保护主机禁止加入广播。
-- 危险命令规则：`rm -rf /`、`dd`、`mkfs`、关机等，UI 高亮并二次确认。
+- 危险命令规则：在现有 `rm -rf /`、`dd`、`mkfs`、关机基础上扩展删除/移动/覆盖、包管理更新安装、权限递归修改、服务停止、磁盘与启动变更等类别；UI 高亮并二次确认。本地规则为硬兜底，AI 语义自检只作提示与展示，不作为放行依据。
 - AI 审批策略：一次 / 会话 / 始终 / 拒绝 / 只读。
 - 隧道暴露策略：`0.0.0.0` 二次确认。
 - 远程编辑冲突策略。
@@ -566,12 +606,62 @@ v1 实现“下载 → 编辑 → 上传”：
   - SFTP 双栏 + 传输队列；
   - 隧道面板；
   - 批量命令面板；
+  - 命令片段（右侧栏 Tab + 独立管理界面）；
   - AI 侧栏；
   - 设置/主题；
   - 状态栏（加密算法、延迟、跳板链、隧道数）；
   - 通知（传输完成、隧道断开、连接失败）。
 - 快捷键默认使用 Ctrl+Shift 组合，避免与远端 shell/vim 冲突；支持自定义和冲突检测。
 - 无障碍：键盘导航、焦点样式、高对比主题、减少动效。
+
+### 6.16 Snippets（命令片段）
+
+职责：用户自定义、可参数化、可复用的命令模板，作为终端右侧栏的第三个 Tab（见 6.5），支持跨主机共享。
+
+与现有能力的分工：
+
+| 能力 | 来源 | 作用域 | 可参数化 | 可编辑 |
+|---|---|---|---|---|
+| 常用命令提示 | 内置静态 | 全局 | 否 | 否 |
+| 命令历史 | 自动记录 | 按主机 | 否 | 否（只能清空/回放） |
+| 命令片段 | 用户自定义 | 全局 / 标签 / 主机 | 是 | 是 |
+
+#### 6.16.1 模型与存储
+
+- 字段见第 5 节领域模型的 `Snippet` / `SnippetVar` / `SnippetScope`。
+- 默认明文存 `snippets.json`（与 `settings.json`、`themes/` 同级，**不含凭据**）；`Sensitive` 为真的片段正文加密存入 vault 的 `snippets.v1` 桶，列表只展示元数据。
+- 上限：片段总数 ≤ 500，单片段正文 ≤ 8 KiB，变量 ≤ 16，名称 ≤ 128 字节；导入外部 JSON 时按 schema 校验（参照主题导入）。
+
+#### 6.16.2 变量
+
+- 模板语法 `${name}` / `${name:-默认值}`；`Options` 非空时以下拉选择；`Required` 未填则阻止插入。
+- 内置变量自动填充：`${host}`、`${user}`、`${hostname}`、`${cwd}`（来自 OSC 7，见 6.5）、`${date}`、`${selection}`（终端当前选中文本）。
+- 变量替换只在本地完成，模板原文不会先行发送到远端。
+
+#### 6.16.3 作用域
+
+- `global`：全局可用；`tag`：命中所属标签的主机可用；`host`：仅指定主机可用。
+- 打开片段列表时按当前主机过滤，并标注片段来源。
+
+#### 6.16.4 交互
+
+- 终端右侧栏在“命令历史 / AI 助手”之外新增“命令片段”Tab；列表支持搜索、分组、拖拽排序。
+- 含变量的片段先弹出参数表单，确认后拼接完整命令，**只写回当前窗格、不自动回车**。
+- 复用命令历史的窗格注入机制（`pending` + `paneId`），历史与片段走同一条写回路径。
+- 完整 CRUD 与导入导出放在独立管理界面；支持从命令历史或 AI 回答“保存为片段”。面板 Tab 只做“选用 + 插入”。
+
+#### 6.16.5 安全
+
+- 片段属于“绕过键盘输入”的路径，插入时必须走与手工输入一致的 policy 危险命令检测与高亮，不得绕过审批（见 6.11）。
+- 默认只插入不执行；若提供“直接执行片段”，必须逐次审批并做危险检测。
+- 多行片段在广播或多选状态下复用多行粘贴确认逻辑（见 6.8）。
+- 片段正文不得存放密码、私钥、API Key；v1 不提供引用 vault 密钥的能力。
+- AI / MCP 仅暴露只读 `list_snippets`；创建、修改、执行默认不开放。
+
+#### 6.16.6 与 AI 结合
+
+- 支持将 AI 生成的命令沉淀为片段。
+- 片段变量留空时可请求 AI 结合上下文补全，走 6.9 的审批与上下文策略。
 
 ---
 
@@ -645,6 +735,7 @@ v1 实现“下载 → 编辑 → 上传”：
 | `settings.json` | 设置 | 否（不含凭据） |
 | `workspace.json` | tab 与分屏布局 | 否（只存 ID/标题） |
 | `themes/*.json` | 自定义主题 | 否 |
+| `snippets.json` | 命令片段（非敏感） | 否（敏感片段存于 vault 的 `snippets.v1`） |
 | `mcp.token` | MCP 本地 token | 否（0600） |
 | `edit/` | 远程编辑缓存 | 否（0600，含敏感内容需提示） |
 
@@ -750,10 +841,11 @@ go tool cover -func=coverage.out
 | M3 | SFTP 双栏、批量递归传输、虚拟列表、远程编辑、OSC 7 目录跟随 | 100MB 文件夹传输成功；1 万文件目录流畅；编辑冲突正确提示；测试通过 |
 | M4 | 跳板链、三种隧道、自动重连、端口冲突、统计 | 两级跳板登录；浏览器经 SOCKS5 访问内网；断线后隧道恢复；测试通过 |
 | M5 | 实时广播、一次性命令、受保护主机、PTY、结果导出 | 5 台主机并发执行并汇总；生产主机无法误广播；测试通过 |
-| M6 | AI 面板、MCP、审批策略、脱敏、审计 | 外部 agent 调用需审批；注入攻击无法绕过写操作确认；测试通过 |
+| M6 | AI 面板、审批策略、脱敏、审计；分 M6a（默认只建议不执行）→ M6b（工具 + 命令执行开关 + 危险检测）→ M6c（写工具）→ M6d（MCP），详见 [ai-plan.md](ai-plan.md) | M6a：流式对话可用、命令只插入终端；M6b：工具调用需审批、执行开关与危险检测生效；M6d：外部 agent 调用需审批；注入攻击无法绕过写操作确认；测试通过 |
 | M6.5 | 安全与稳定性加固 | fuzz、性能、断网/休眠、依赖扫描通过 |
 | M7 | 设置与主题（最后一个功能） | 字体/主题即时生效；重启保留；不影响分屏与连接；测试通过 |
 | M8 | 打包、签名、文档（无自动更新） | Linux/macOS/Windows 构建通过；安装包可用；文档完整 |
+| M9（v1.1） | RDP 远程桌面（IronRDP WASM + Go RDCleanPath 中间件，详见 [rdp-plan.md](rdp-plan.md)） | PoC 在 Windows 虚机验收通过；RDPHost/证书 TOFU/前端窗格/审计完成；`make verify` 通过 |
 
 > 每个里程碑结束都必须满足质量门禁，测试未通过不得进入下一阶段。
 
@@ -778,6 +870,7 @@ go tool cover -func=coverage.out
 
 ## 13. 后续版本
 
+- v1.1：RDP 远程桌面（先 Linux；方案见 [rdp-plan.md](rdp-plan.md)，决策见 [ADR 0004](adr/0004-rdp-web-wasm.md)）；
 - v1.1：多窗口、大文件断点续传、主题导入（iTerm2 / Windows Terminal）、按主机主题；
 - v1.2：出站 HTTP/SOCKS 代理、SSH 证书、FIDO2、Kerberos/GSSAPI；
 - 后续评估：命令面板、托盘、工作区、团队共享、插件系统。

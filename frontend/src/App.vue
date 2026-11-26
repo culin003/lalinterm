@@ -1,24 +1,46 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 
 import AiPanel from './components/AiPanel.vue'
 import HostsView from './components/HostsView.vue'
+import ProxyPanel from './components/ProxyPanel.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
-import SftpPanel from './components/SftpPanel.vue'
 import WorkspaceView from './components/WorkspaceView.vue'
 import VaultGate from './components/VaultGate.vue'
+import { createAiApi } from './lib/aiApi'
+import { useAiStore } from './stores/ai'
 import { useAppStore } from './stores/app'
+import { useProxyStore } from './stores/proxy'
+import { useSettingsStore } from './stores/settings'
 import { promptAnswers, useSessionStore } from './stores/session'
 import { useWorkspaceStore } from './stores/workspace'
 
 const app = useAppStore()
+const ai = useAiStore()
 const session = useSessionStore()
-const view = ref<'terminal' | 'hosts' | 'sftp' | 'ai' | 'settings'>('terminal')
+const view = ref<'terminal' | 'proxy' | 'hosts' | 'ai' | 'settings'>('hosts')
+const sidebarCollapsed = ref(localStorage.getItem('lalinterm.sidebar-collapsed') === '1')
+
+watch(sidebarCollapsed, (value) => {
+  localStorage.setItem('lalinterm.sidebar-collapsed', value ? '1' : '0')
+})
 
 const answers = ref<Record<string, string>>({})
 
+watch(
+  () => session.state?.unlocked,
+  (unlocked) => {
+    if (!unlocked) ai.resetForLock()
+  },
+)
+
 onMounted(async () => {
   session.startEvents()
+  useProxyStore().startEvents()
+  ai.setApi(createAiApi())
+  ai.startEvents()
+  // 主题在锁屏界面之前就要生效，因此启动时独立加载设置。
+  await useSettingsStore().load()
   await app.loadInfo()
   await session.loadState()
   await loadWorkspace()
@@ -38,7 +60,7 @@ function confirmPrompt(accepted: boolean): void {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'app-shell--collapsed': sidebarCollapsed }">
     <aside class="sidebar" aria-label="主导航">
       <div class="brand">
         <span class="brand__mark" aria-hidden="true">L</span>
@@ -50,58 +72,92 @@ function confirmPrompt(accepted: boolean): void {
           class="nav__item"
           :class="{ 'nav__item--active': view === 'hosts' }"
           type="button"
+          :title="sidebarCollapsed ? '主机' : ''"
           @click="view = 'hosts'"
         >
-          主机
+          <span class="nav__icon" aria-hidden="true">▣</span>
+          <span class="nav__label">主机</span>
         </button>
         <button
           class="nav__item"
           :class="{ 'nav__item--active': view === 'terminal' }"
           type="button"
+          :title="sidebarCollapsed ? '终端' : ''"
           @click="view = 'terminal'"
         >
-          终端
+          <span class="nav__icon" aria-hidden="true">›_</span>
+          <span class="nav__label">终端</span>
         </button>
         <button
           class="nav__item"
-          :class="{ 'nav__item--active': view === 'sftp' }"
+          :class="{ 'nav__item--active': view === 'proxy' }"
           type="button"
-          @click="view = 'sftp'"
+          :title="sidebarCollapsed ? '代理' : ''"
+          @click="view = 'proxy'"
         >
-          SFTP
+          <span class="nav__icon" aria-hidden="true">⇄</span>
+          <span class="nav__label">代理</span>
         </button>
         <button
           class="nav__item"
           :class="{ 'nav__item--active': view === 'ai' }"
           type="button"
+          :title="sidebarCollapsed ? 'AI' : ''"
           @click="view = 'ai'"
         >
-          AI
+          <span class="nav__icon" aria-hidden="true">✦</span>
+          <span class="nav__label">AI</span>
         </button>
         <button
           class="nav__item"
           :class="{ 'nav__item--active': view === 'settings' }"
           type="button"
+          :title="sidebarCollapsed ? '设置' : ''"
           @click="view = 'settings'"
         >
-          设置
+          <span class="nav__icon" aria-hidden="true">⚙</span>
+          <span class="nav__label">设置</span>
         </button>
       </nav>
 
       <div class="sidebar__footer">
-        <span>v{{ app.displayVersion }}</span>
-        <span>{{ app.info?.platform ?? '...' }}</span>
+        <span class="sidebar__meta">v{{ app.displayVersion }}</span>
+        <span class="sidebar__meta">{{ app.info?.platform ?? '...' }}</span>
+        <button
+          type="button"
+          class="sidebar__toggle"
+          :title="sidebarCollapsed ? '展开侧栏' : '收缩侧栏'"
+          :aria-label="sidebarCollapsed ? '展开侧栏' : '收缩侧栏'"
+          @click="sidebarCollapsed = !sidebarCollapsed"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              :d="sidebarCollapsed ? 'M5.5 3 L10.5 8 L5.5 13' : 'M10.5 3 L5.5 8 L10.5 13'"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
       </div>
     </aside>
 
     <main class="workspace">
       <VaultGate v-if="!session.state?.unlocked" />
       <template v-else>
-        <HostsView v-if="view === 'hosts'" @connected="view = 'terminal'" />
-        <WorkspaceView v-else-if="view === 'terminal'" />
-        <SftpPanel v-else-if="view === 'sftp'" />
-        <AiPanel v-else-if="view === 'ai'" />
-        <SettingsPanel v-else />
+        <!-- 用 v-show 保持视图挂载：切换导航时终端窗格不会被卸载，
+             否则会触发 onBeforeUnmount 断开 SSH 会话。 -->
+        <HostsView
+          v-show="view === 'hosts'"
+          @connected="view = 'terminal'"
+          @proxy="view = 'proxy'"
+        />
+        <WorkspaceView v-show="view === 'terminal'" />
+        <ProxyPanel v-show="view === 'proxy'" />
+        <AiPanel v-show="view === 'ai'" />
+        <SettingsPanel v-show="view === 'settings'" />
       </template>
     </main>
 

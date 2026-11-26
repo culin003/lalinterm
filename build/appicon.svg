@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1320"/>
+      <stop offset="0.55" stop-color="#0d1b2b"/>
+      <stop offset="1" stop-color="#081019"/>
+    </linearGradient>
+    <radialGradient id="vignette" cx="0.5" cy="0.45" r="0.75">
+      <stop offset="0" stop-color="#123047" stop-opacity="0.65"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hubFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#123049"/>
+      <stop offset="1" stop-color="#0a1a28"/>
+    </linearGradient>
+    <linearGradient id="hubStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="0.5" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="trace" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="nodeFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f2b33"/>
+      <stop offset="1" stop-color="#0a1d24"/>
+    </linearGradient>
+
+    <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0 H0 V64" fill="none" stroke="#38bdf8" stroke-opacity="0.07" stroke-width="2"/>
+    </pattern>
+
+    <filter id="glowCyan" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="16" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glowSoft" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+    <filter id="glowGreen" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- background -->
+  <rect x="0" y="0" width="1024" height="1024" rx="176" fill="url(#bg)"/>
+  <rect x="0" y="0" width="1024" height="1024" rx="176" fill="url(#grid)"/>
+  <rect x="0" y="0" width="1024" height="1024" rx="176" fill="url(#vignette)"/>
+
+  <!-- ambient glow behind hub -->
+  <circle cx="512" cy="512" r="250" fill="#22d3ee" opacity="0.16" filter="url(#glowSoft)"/>
+
+  <!-- circuit traces to the four nodes -->
+  <g fill="none" stroke="url(#trace)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" filter="url(#glowCyan)">
+    <path d="M 392 392 L 330 330 L 268 268"/>
+    <path d="M 632 392 L 694 330 L 756 268"/>
+    <path d="M 392 632 L 330 694 L 268 756"/>
+    <path d="M 632 632 L 694 694 L 756 756"/>
+  </g>
+  <g fill="#a5f3fc">
+    <circle cx="361" cy="361" r="9"/>
+    <circle cx="663" cy="361" r="9"/>
+    <circle cx="361" cy="663" r="9"/>
+    <circle cx="663" cy="663" r="9"/>
+  </g>
+
+  <!-- four server nodes -->
+  <g>
+    <g transform="translate(200 200)">
+      <polygon points="0,-78 67.5,-39 67.5,39 0,78 -67.5,39 -67.5,-39" fill="url(#nodeFill)" stroke="#34d399" stroke-width="12" filter="url(#glowGreen)"/>
+      <polygon points="0,-34 29.4,-17 29.4,17 0,34 -29.4,17 -29.4,-17" fill="#34d399" opacity="0.9"/>
+    </g>
+    <g transform="translate(824 200)">
+      <polygon points="0,-78 67.5,-39 67.5,39 0,78 -67.5,39 -67.5,-39" fill="url(#nodeFill)" stroke="#34d399" stroke-width="12" filter="url(#glowGreen)"/>
+      <polygon points="0,-34 29.4,-17 29.4,17 0,34 -29.4,17 -29.4,-17" fill="#34d399" opacity="0.9"/>
+    </g>
+    <g transform="translate(200 824)">
+      <polygon points="0,-78 67.5,-39 67.5,39 0,78 -67.5,39 -67.5,-39" fill="url(#nodeFill)" stroke="#34d399" stroke-width="12" filter="url(#glowGreen)"/>
+      <polygon points="0,-34 29.4,-17 29.4,17 0,34 -29.4,17 -29.4,-17" fill="#34d399" opacity="0.9"/>
+    </g>
+    <g transform="translate(824 824)">
+      <polygon points="0,-78 67.5,-39 67.5,39 0,78 -67.5,39 -67.5,-39" fill="url(#nodeFill)" stroke="#34d399" stroke-width="12" filter="url(#glowGreen)"/>
+      <polygon points="0,-34 29.4,-17 29.4,17 0,34 -29.4,17 -29.4,-17" fill="#34d399" opacity="0.9"/>
+    </g>
+  </g>
+
+  <!-- central hub: terminal inside a hexagon -->
+  <g transform="translate(512 512)">
+    <polygon points="0,-196 169.7,-98 169.7,98 0,196 -169.7,98 -169.7,-98" fill="url(#hubFill)" stroke="url(#hubStroke)" stroke-width="18" filter="url(#glowCyan)"/>
+    <polygon points="0,-168 145.5,-84 145.5,84 0,168 -145.5,84 -145.5,-84" fill="none" stroke="#22d3ee" stroke-width="3" stroke-opacity="0.35"/>
+    <!-- terminal chevron and cursor -->
+    <polyline points="-72,-58 -18,0 -72,58" fill="none" stroke="#e0f7ff" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="4" y1="58" x2="74" y2="58" stroke="#22d3ee" stroke-width="34" stroke-linecap="round"/>
+  </g>
+
+  <!-- outer ring accents -->
+  <g fill="none" stroke="#22d3ee" stroke-opacity="0.22" stroke-width="4">
+    <path d="M 512 60 A 452 452 0 0 1 964 512"/>
+    <path d="M 512 964 A 452 452 0 0 1 60 512"/>
+  </g>
+</svg>
