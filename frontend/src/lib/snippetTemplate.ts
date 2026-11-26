@@ -11,6 +11,24 @@
 
 const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
+/**
+ * Built-in variables are filled automatically from the current host/pane
+ * context instead of prompting the user. Any reference whose name is not listed
+ * here is treated as a user-supplied variable.
+ *
+ * `${cwd}` (OSC 7) and `${selection}` (terminal selection) are part of the
+ * design but need extra plumbing and are not auto-filled yet; they stay
+ * user-supplied for now.
+ */
+export const BUILTIN_VARIABLES = ['host', 'user', 'hostname', 'date'] as const
+
+const BUILTIN_SET = new Set<string>(BUILTIN_VARIABLES)
+
+/** Reports whether a variable name is auto-filled from context. */
+export function isBuiltinVariable(name: string): boolean {
+  return BUILTIN_SET.has(name)
+}
+
 export interface RenderedTemplate {
   /** The body with every resolvable variable substituted. */
   text: string

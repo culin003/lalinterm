@@ -1,6 +1,26 @@
 import { describe, expect, it } from 'vitest'
 
-import { analyzeVariables, extractVariables, renderTemplate } from './snippetTemplate'
+import {
+  BUILTIN_VARIABLES,
+  analyzeVariables,
+  extractVariables,
+  isBuiltinVariable,
+  renderTemplate,
+} from './snippetTemplate'
+
+describe('isBuiltinVariable', () => {
+  it('recognizes the auto-filled names', () => {
+    for (const name of BUILTIN_VARIABLES) {
+      expect(isBuiltinVariable(name)).toBe(true)
+    }
+  })
+
+  it('treats arbitrary names as user variables', () => {
+    expect(isBuiltinVariable('service')).toBe(false)
+    expect(isBuiltinVariable('cwd')).toBe(false)
+    expect(isBuiltinVariable('selection')).toBe(false)
+  })
+})
 
 describe('analyzeVariables', () => {
   it('reports fallbacks alongside names', () => {

@@ -3,7 +3,7 @@ import { Scope } from '@bindings/github.com/cooper/lalinterm/internal/snippet'
 import type { Snippet, Var } from '@bindings/github.com/cooper/lalinterm/internal/snippet'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 
-import { analyzeVariables, renderTemplate } from '../lib/snippetTemplate'
+import { analyzeVariables, isBuiltinVariable, renderTemplate } from '../lib/snippetTemplate'
 import { useCommandHistoryStore } from '../stores/commandHistory'
 import { useSessionStore } from '../stores/session'
 import { useSnippetsStore } from '../stores/snippets'
@@ -55,10 +55,23 @@ function emptyDraft(): Draft {
   }
 }
 
-const hostTags = computed(() => {
-  const host = session.hosts.find((item) => item.id === props.hostId)
-  return host?.tags ?? []
-})
+const hostRecord = computed(() => session.hosts.find((item) => item.id === props.hostId))
+
+const hostTags = computed(() => hostRecord.value?.tags ?? [])
+
+// 内置变量由当前主机上下文自动填充，用户只在插入表单里填其余变量。
+function todayStamp(): string {
+  const now = new Date()
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+const builtinValues = computed<Record<string, string>>(() => ({
+  host: hostRecord.value?.name ?? '',
+  user: hostRecord.value?.user ?? '',
+  hostname: hostRecord.value?.addr ?? '',
+  date: todayStamp(),
+}))
 
 const connected = computed(() => terminal.panes[props.paneId]?.status === 'connected')
 
@@ -83,20 +96,30 @@ const selected = computed<Snippet | null>(
 const selectedVars = computed<Var[]>(() => {
   if (!selected.value) return []
   const declared = new Map((selected.value.variables ?? []).map((item) => [item.name, item]))
-  return analyzeVariables(selected.value.body).map((ref) => {
-    const declaredVar = declared.get(ref.name)
-    return {
-      name: ref.name,
-      default: declaredVar?.default ?? ref.fallback ?? '',
-      options: declaredVar?.options ?? [],
-      required: declaredVar?.required ?? ref.fallback === null,
-    }
-  })
+  return analyzeVariables(selected.value.body)
+    .filter((ref) => !isBuiltinVariable(ref.name))
+    .map((ref) => {
+      const declaredVar = declared.get(ref.name)
+      return {
+        name: ref.name,
+        default: declaredVar?.default ?? ref.fallback ?? '',
+        options: declaredVar?.options ?? [],
+        required: declaredVar?.required ?? ref.fallback === null,
+      }
+    })
+})
+
+// 片段正文里用到的内置变量及其自动填充值，用于在表单里提示。
+const usedBuiltins = computed<Array<{ name: string; value: string }>>(() => {
+  if (!selected.value) return []
+  return analyzeVariables(selected.value.body)
+    .filter((ref) => isBuiltinVariable(ref.name))
+    .map((ref) => ({ name: ref.name, value: builtinValues.value[ref.name] ?? '' }))
 })
 
 const rendered = computed(() => {
   if (!selected.value) return { text: '', missing: [] }
-  return renderTemplate(selected.value.body, { ...values })
+  return renderTemplate(selected.value.body, { ...builtinValues.value, ...values })
 })
 
 const canInsert = computed(() => rendered.value.missing.length === 0)
@@ -120,6 +143,7 @@ watch(selected, (item) => {
   for (const key of Object.keys(values)) delete values[key]
   if (!item) return
   for (const ref of analyzeVariables(item.body)) {
+    if (isBuiltinVariable(ref.name)) continue
     const declared = (item.variables ?? []).find((entry) => entry.name === ref.name)
     values[ref.name] = declared?.default ?? ref.fallback ?? ''
   }
@@ -202,11 +226,13 @@ async function saveEditor(): Promise<void> {
   const scopeRef = editor.scope === Scope.ScopeGlobal ? '' : editor.scopeRef.trim()
   if (editor.scope !== Scope.ScopeGlobal && !scopeRef) return
 
-  const variables: Var[] = analyzeVariables(body).map((ref) => ({
-    name: ref.name,
-    default: ref.fallback ?? undefined,
-    required: ref.fallback === null,
-  }))
+  const variables: Var[] = analyzeVariables(body)
+    .filter((ref) => !isBuiltinVariable(ref.name))
+    .map((ref) => ({
+      name: ref.name,
+      default: ref.fallback ?? undefined,
+      required: ref.fallback === null,
+    }))
 
   const base = editor.id ? snippets.snippets.find((item) => item.id === editor.id) : undefined
   const payload: Snippet = {
@@ -311,6 +337,13 @@ function scopeLabel(scope: Scope): string {
     <form v-if="selected" class="snippet-panel__insert" @submit.prevent="requestInsert">
       <h3>{{ selected.name }}</h3>
       <p v-if="selected.description" class="muted">{{ selected.description }}</p>
+
+      <p v-if="usedBuiltins.length" class="snippet-panel__builtins">
+        自动填充：
+        <span v-for="entry in usedBuiltins" :key="entry.name" class="snippet-panel__builtin">
+          {{ entry.name }}={{ entry.value || '（空）' }}
+        </span>
+      </p>
 
       <label v-for="item in selectedVars" :key="item.name" class="snippet-panel__field">
         <span>{{ item.name }}<em v-if="item.required"> *</em></span>
@@ -566,6 +599,21 @@ function scopeLabel(scope: Scope): string {
 .snippet-panel__field em {
   color: var(--warning);
   font-style: normal;
+}
+
+.snippet-panel__builtins {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.snippet-panel__builtin {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: var(--font-mono, monospace);
 }
 
 .snippet-panel__preview {
