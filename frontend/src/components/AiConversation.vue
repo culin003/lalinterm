@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Service as AppService } from '@bindings/github.com/cooper/lalinterm/internal/app'
 import type { AIAttachment } from '@bindings/github.com/cooper/lalinterm/internal/app/models'
+import { Scope } from '@bindings/github.com/cooper/lalinterm/internal/snippet'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -10,6 +11,8 @@ import { foldAiEvents, type ChatMessage } from '../lib/aiMessages'
 import { useAiStore, type AiConversation } from '../stores/ai'
 import { useSessionStore } from '../stores/session'
 import { useSettingsStore } from '../stores/settings'
+import { useSnippetsStore } from '../stores/snippets'
+import InputDialog from './InputDialog.vue'
 
 const props = defineProps<{
   paneId: string
@@ -19,12 +22,14 @@ const props = defineProps<{
 const ai = useAiStore()
 const session = useSessionStore()
 const settings = useSettingsStore()
+const snippets = useSnippetsStore()
 const prompt = ref('')
 const selectedText = ref('')
 const attachments = ref<AIAttachment[]>([])
 const insertError = ref('')
 const noteDraft = ref('')
 const streamEl = ref<HTMLElement | null>(null)
+const saveCommand = ref('')
 
 const empty: AiConversation = { events: [], busy: false, error: '', turnID: '' }
 const conversation = computed(() => ai.conversations[props.paneId] ?? empty)
@@ -135,6 +140,33 @@ async function insertSuggestion(command: string): Promise<void> {
   }
 }
 
+function startSave(command: string): void {
+  saveCommand.value = command
+}
+
+async function confirmSave(name: string): Promise<void> {
+  const body = saveCommand.value
+  saveCommand.value = ''
+  if (!body) return
+  insertError.value = ''
+  const saved = await snippets.create({
+    id: '',
+    name,
+    body,
+    scope: Scope.ScopeGlobal,
+    order: 0,
+    created_at: 0,
+    updated_at: 0,
+    use_count: 0,
+  })
+  if (!saved) insertError.value = snippets.error || '保存片段失败'
+}
+
+function defaultName(command: string): string {
+  const trimmed = command.trim().split('\n')[0] ?? ''
+  return trimmed.length > 60 ? `${trimmed.slice(0, 57)}…` : trimmed
+}
+
 async function cancel(): Promise<void> {
   await ai.cancel(props.paneId)
 }
@@ -185,6 +217,13 @@ async function cancel(): Promise<void> {
               <code>{{ extractCommand(message.text) }}</code>
               <button type="button" @click="insertSuggestion(extractCommand(message.text))">
                 插入终端
+              </button>
+              <button
+                type="button"
+                class="ai-chat__suggestion-save"
+                @click="startSave(extractCommand(message.text))"
+              >
+                存为片段
               </button>
             </div>
           </div>
@@ -283,5 +322,16 @@ async function cancel(): Promise<void> {
         </div>
       </div>
     </details>
+
+    <InputDialog
+      v-if="saveCommand"
+      title="存为命令片段"
+      label="片段名称"
+      :value="defaultName(saveCommand)"
+      placeholder="例如：查看磁盘占用"
+      confirm-label="保存"
+      @confirm="confirmSave"
+      @cancel="saveCommand = ''"
+    />
   </section>
 </template>
