@@ -19,7 +19,7 @@ const (
 	schemaVersion = 1
 	// maxFileSize bounds snippets.json reads so a corrupt file cannot exhaust
 	// memory. The per-snippet and count limits keep the document well below it.
-	maxFileSize = 4 << 20
+	maxFileSize = MaxDocumentSize
 )
 
 var (
@@ -250,6 +250,115 @@ func (s *Store) Reorder(ids []string) error {
 
 	sortSnippets(doc.Snippets)
 	return s.writeLocked(doc)
+}
+
+// ImportResult reports how an imported document merged into the store.
+type ImportResult struct {
+	// Added counts snippets appended because their ID was new.
+	Added int `json:"added"`
+	// Replaced counts snippets whose ID already existed and were overwritten.
+	Replaced int `json:"replaced"`
+}
+
+// Export returns the whole snippets document as indented JSON, ready to be
+// written to a backup file. Snippets are plaintext and never contain
+// credentials, so no encryption is applied.
+func (s *Store) Export() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	doc, err := s.readLocked()
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("snippet: marshal export: %w", err)
+	}
+	return append(data, '\n'), nil
+}
+
+// Import merges a snippets document produced by Export, or a compatible
+// hand-authored file, into the store. Every snippet is validated before
+// anything is written: an invalid entry leaves the store untouched. Snippets
+// whose ID already exists are replaced; the rest are appended, and a snippet
+// without an ID is assigned a fresh one.
+func (s *Store) Import(data []byte) (ImportResult, error) {
+	if len(data) > maxFileSize {
+		return ImportResult{}, fmt.Errorf("%w: file exceeds %d bytes", ErrCorrupt, maxFileSize)
+	}
+
+	incoming := newDocument()
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(incoming); err != nil {
+		return ImportResult{}, fmt.Errorf("%w: %w", ErrCorrupt, err)
+	}
+	if decoder.More() {
+		return ImportResult{}, fmt.Errorf("%w: trailing data", ErrCorrupt)
+	}
+	if incoming.Version != schemaVersion {
+		return ImportResult{}, fmt.Errorf("%w: got %d, want %d", ErrUnsupportedSchema, incoming.Version, schemaVersion)
+	}
+	if len(incoming.Snippets) > MaxSnippets {
+		return ImportResult{}, ErrTooManySnippets
+	}
+
+	now := s.now().Unix()
+	prepared := make([]Snippet, 0, len(incoming.Snippets))
+	seen := make(map[string]bool, len(incoming.Snippets))
+	for _, raw := range incoming.Snippets {
+		normalized, err := normalize(raw)
+		if err != nil {
+			return ImportResult{}, err
+		}
+		normalized.ID = strings.TrimSpace(normalized.ID)
+		if normalized.ID == "" {
+			id, err := newID()
+			if err != nil {
+				return ImportResult{}, err
+			}
+			normalized.ID = id
+		}
+		if seen[normalized.ID] {
+			return ImportResult{}, fmt.Errorf("%w: %q", ErrDuplicateID, normalized.ID)
+		}
+		seen[normalized.ID] = true
+		if normalized.CreatedAt <= 0 {
+			normalized.CreatedAt = now
+		}
+		if normalized.UpdatedAt <= 0 {
+			normalized.UpdatedAt = normalized.CreatedAt
+		}
+		prepared = append(prepared, normalized)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	doc, err := s.readLocked()
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	result := ImportResult{}
+	for _, item := range prepared {
+		if index := findSnippet(doc.Snippets, item.ID); index >= 0 {
+			doc.Snippets[index] = item
+			result.Replaced++
+			continue
+		}
+		doc.Snippets = append(doc.Snippets, item)
+		result.Added++
+	}
+	if len(doc.Snippets) > MaxSnippets {
+		return ImportResult{}, ErrTooManySnippets
+	}
+
+	sortSnippets(doc.Snippets)
+	if err := s.writeLocked(doc); err != nil {
+		return ImportResult{}, err
+	}
+	return result, nil
 }
 
 // readLocked loads the document, backing up and returning ErrCorrupt when the

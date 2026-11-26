@@ -130,6 +130,62 @@ func TestService_SnippetCheckCommand(t *testing.T) {
 	}
 }
 
+func TestService_SnippetExportImportFile(t *testing.T) {
+	t.Parallel()
+
+	source := NewServiceWithOptions(ServiceOptions{Version: "v1", ConfigDir: filepath.Join(t.TempDir(), "config")})
+	created, err := source.SnippetCreate(snippet.Snippet{Name: "df", Body: "df -h"})
+	if err != nil {
+		t.Fatalf("SnippetCreate() error = %v", err)
+	}
+
+	exportPath := filepath.Join(t.TempDir(), "snippets.json")
+	if err := source.SnippetExportToFile(exportPath); err != nil {
+		t.Fatalf("SnippetExportToFile() error = %v", err)
+	}
+
+	target := NewServiceWithOptions(ServiceOptions{Version: "v1", ConfigDir: filepath.Join(t.TempDir(), "config")})
+	result, err := target.SnippetImportFromFile(exportPath)
+	if err != nil {
+		t.Fatalf("SnippetImportFromFile() error = %v", err)
+	}
+	if result.Added != 1 || result.Replaced != 0 {
+		t.Fatalf("SnippetImportFromFile() result = %+v, want added 1 replaced 0", result)
+	}
+
+	list, err := target.SnippetList()
+	if err != nil {
+		t.Fatalf("SnippetList() error = %v", err)
+	}
+	if len(list) != 1 || list[0].ID != created.ID || list[0].Body != "df -h" {
+		t.Fatalf("imported list = %+v", list)
+	}
+}
+
+func TestService_SnippetExportImportErrors(t *testing.T) {
+	t.Parallel()
+
+	service := NewServiceWithOptions(ServiceOptions{Version: "v1", ConfigDir: filepath.Join(t.TempDir(), "config")})
+
+	if err := service.SnippetExportToFile("  "); err == nil {
+		t.Fatal("SnippetExportToFile(empty) error = nil")
+	}
+	if _, err := service.SnippetImportFromFile("  "); err == nil {
+		t.Fatal("SnippetImportFromFile(empty) error = nil")
+	}
+	if _, err := service.SnippetImportFromFile(filepath.Join(t.TempDir(), "missing.json")); err == nil {
+		t.Fatal("SnippetImportFromFile(missing file) error = nil")
+	}
+
+	unavailable := NewService("v1")
+	if err := unavailable.SnippetExportToFile(filepath.Join(t.TempDir(), "x.json")); err == nil {
+		t.Fatal("SnippetExportToFile() without config dir error = nil")
+	}
+	if _, err := unavailable.SnippetImportFromFile(filepath.Join(t.TempDir(), "x.json")); err == nil {
+		t.Fatal("SnippetImportFromFile() without config dir error = nil")
+	}
+}
+
 func TestService_SnippetUnavailableWithoutConfigDir(t *testing.T) {
 	t.Parallel()
 

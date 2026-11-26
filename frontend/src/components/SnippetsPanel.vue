@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Scope } from '@bindings/github.com/cooper/lalinterm/internal/snippet'
 import type { Snippet, Var } from '@bindings/github.com/cooper/lalinterm/internal/snippet'
+import { Dialogs } from '@wailsio/runtime'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import { analyzeVariables, isBuiltinVariable, renderTemplate } from '../lib/snippetTemplate'
@@ -25,6 +26,7 @@ const selectedId = ref('')
 const values = reactive<Record<string, string>>({})
 const notice = ref('')
 const blocked = ref('')
+const transferring = ref(false)
 const confirmInsert = ref<{ body: string; name: string } | null>(null)
 const deleteTarget = ref<Snippet | null>(null)
 
@@ -271,6 +273,52 @@ async function confirmDelete(): Promise<void> {
   if (ok && selectedId.value === target.id) selectedId.value = ''
 }
 
+async function exportSnippets(): Promise<void> {
+  if (transferring.value) return
+  notice.value = ''
+  blocked.value = ''
+  transferring.value = true
+  try {
+    const picked = await Dialogs.SaveFile({
+      Title: '导出命令片段',
+      Filename: `snippets-${todayStamp()}.json`,
+      Filters: [{ DisplayName: 'JSON 文件', Pattern: '*.json' }],
+    })
+    const path = typeof picked === 'string' ? picked : ''
+    if (!path) return
+    if (await snippets.exportToFile(path)) {
+      notice.value = `已导出 ${snippets.snippets.length} 个片段到 ${path}`
+    }
+  } catch (cause) {
+    blocked.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    transferring.value = false
+  }
+}
+
+async function importSnippets(): Promise<void> {
+  if (transferring.value) return
+  notice.value = ''
+  blocked.value = ''
+  transferring.value = true
+  try {
+    const picked = await Dialogs.OpenFile({
+      Title: '导入命令片段',
+      Filters: [{ DisplayName: 'JSON 文件', Pattern: '*.json' }],
+    })
+    const path = typeof picked === 'string' ? picked : ''
+    if (!path) return
+    const result = await snippets.importFromFile(path)
+    if (result) {
+      notice.value = `导入完成：新增 ${result.added} 个，覆盖 ${result.replaced} 个`
+    }
+  } catch (cause) {
+    blocked.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    transferring.value = false
+  }
+}
+
 function scopeLabel(scope: Scope): string {
   switch (scope) {
     case Scope.ScopeTag:
@@ -289,9 +337,29 @@ function scopeLabel(scope: Scope): string {
       <span class="snippet-panel__title">
         命令片段 <span class="snippet-panel__count">{{ visible.length }}</span>
       </span>
-      <button type="button" class="snippet-panel__new" title="新建片段" @click="startCreate">
-        ＋
-      </button>
+      <div class="snippet-panel__head-actions">
+        <button
+          type="button"
+          class="snippet-panel__io"
+          title="从 JSON 文件导入片段（按 ID 覆盖或新增）"
+          :disabled="transferring"
+          @click="importSnippets"
+        >
+          导入
+        </button>
+        <button
+          type="button"
+          class="snippet-panel__io"
+          title="导出全部片段为 JSON（明文，不含凭据）"
+          :disabled="transferring"
+          @click="exportSnippets"
+        >
+          导出
+        </button>
+        <button type="button" class="snippet-panel__new" title="新建片段" @click="startCreate">
+          ＋
+        </button>
+      </div>
     </header>
 
     <div class="snippet-panel__search">
@@ -486,6 +554,27 @@ function scopeLabel(scope: Scope): string {
 .snippet-panel__count {
   margin-left: 4px;
   color: var(--muted);
+}
+
+.snippet-panel__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.snippet-panel__io {
+  padding: 2px 6px;
+  font-size: 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.snippet-panel__io:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .snippet-panel__new {

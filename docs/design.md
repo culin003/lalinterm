@@ -631,6 +631,7 @@ v1 实现“下载 → 编辑 → 上传”：
 - 字段见第 5 节领域模型的 `Snippet` / `SnippetVar` / `SnippetScope`。
 - v1 只提供明文存储：全部存 `snippets.json`（与 `settings.json`、`themes/` 同级，**不含凭据**）。`Sensitive` 为真的片段在创建时即被拒绝，不落盘；正文加密存入 vault 的 `snippets.v1` 桶留待后续版本。
 - 上限：片段总数 ≤ 500，单片段正文 ≤ 8 KiB，变量 ≤ 16，名称 ≤ 128 字节；导入外部 JSON 时按 schema 校验（参照主题导入）。
+- 导入导出：导出生成本文档同构的 JSON（`version` + `snippets`，明文、不含凭据）；导入先按 schema 全量校验，任一条不合法则整体拒绝、不落盘。合并策略为**按 ID 覆盖、ID 缺失或不存在则新增并分配新 ID**，合并后总数不得超过上限；导入的 `created_at`/`updated_at` 缺失时补为当前时间。
 
 #### 6.16.2 变量
 

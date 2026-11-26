@@ -1,6 +1,6 @@
 import { Service as AppService } from '@bindings/github.com/cooper/lalinterm/internal/app'
 import { Scope } from '@bindings/github.com/cooper/lalinterm/internal/snippet'
-import type { Snippet } from '@bindings/github.com/cooper/lalinterm/internal/snippet'
+import type { ImportResult, Snippet } from '@bindings/github.com/cooper/lalinterm/internal/snippet'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
@@ -15,6 +15,8 @@ export interface SnippetApi {
   recordUse(id: string): Promise<void>
   reorder(ids: string[]): Promise<void>
   checkCommand(body: string): Promise<string>
+  exportToFile(path: string): Promise<void>
+  importFromFile(path: string): Promise<ImportResult>
 }
 
 export const wailsSnippetApi: SnippetApi = {
@@ -38,6 +40,12 @@ export const wailsSnippetApi: SnippetApi = {
   },
   async checkCommand(body) {
     return await AppService.SnippetCheckCommand(body)
+  },
+  async exportToFile(path) {
+    await AppService.SnippetExportToFile(path)
+  },
+  async importFromFile(path) {
+    return await AppService.SnippetImportFromFile(path)
   },
 }
 
@@ -132,6 +140,29 @@ export const useSnippetsStore = defineStore('snippets', () => {
     }
   }
 
+  async function exportToFile(path: string): Promise<boolean> {
+    error.value = ''
+    try {
+      await api.exportToFile(path)
+      return true
+    } catch (cause) {
+      error.value = describe(cause)
+      return false
+    }
+  }
+
+  async function importFromFile(path: string): Promise<ImportResult | null> {
+    error.value = ''
+    try {
+      const result = await api.importFromFile(path)
+      await load()
+      return result
+    } catch (cause) {
+      error.value = describe(cause)
+      return null
+    }
+  }
+
   /**
    * Classifies a rendered body with the same policy engine AI tool calls use.
    * Any unexpected answer or failure resolves to "deny" so the caller never
@@ -178,6 +209,8 @@ export const useSnippetsStore = defineStore('snippets', () => {
     recordUse,
     reorder,
     checkCommand,
+    exportToFile,
+    importFromFile,
     forHost,
   }
 })

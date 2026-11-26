@@ -380,3 +380,152 @@ func TestStore_RoundTripKeepsVariables(t *testing.T) {
 		t.Fatalf("stored document missing version: %s", data)
 	}
 }
+
+func TestStore_ExportImportRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newTestStore(t)
+	created, err := store.Create(Snippet{
+		Name:      "deploy",
+		Body:      "kubectl rollout restart deploy/${app:-web}",
+		Variables: []Var{{Name: "app", Default: "web"}},
+		Group:     "k8s",
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	data, err := store.Export()
+	if err != nil {
+		t.Fatalf("Export() error = %v", err)
+	}
+
+	target, _ := newTestStore(t)
+	result, err := target.Import(data)
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+	if result.Added != 1 || result.Replaced != 0 {
+		t.Fatalf("Import() result = %+v, want added 1 replaced 0", result)
+	}
+
+	got, err := target.Get(created.ID)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if got.Body != created.Body || got.Name != "deploy" || got.Group != "k8s" || len(got.Variables) != 1 {
+		t.Fatalf("round-trip mismatch: %+v", got)
+	}
+}
+
+func TestStore_ImportReplacesByIDAndAppends(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newTestStore(t)
+	existing, err := store.Create(Snippet{Name: "old", Body: "true"})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	doc := `{"version":1,"snippets":[` +
+		`{"id":"` + existing.ID + `","name":"updated","body":"echo hi","scope":"global"},` +
+		`{"id":"brand-new","name":"added","body":"true","scope":"global"}]}`
+	result, err := store.Import([]byte(doc))
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+	if result.Replaced != 1 || result.Added != 1 {
+		t.Fatalf("Import() result = %+v, want replaced 1 added 1", result)
+	}
+
+	items, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("List() = %d items, want 2", len(items))
+	}
+	got, err := store.Get(existing.ID)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if got.Name != "updated" || got.Body != "echo hi" {
+		t.Fatalf("replaced snippet = %+v, want updated body", got)
+	}
+}
+
+func TestStore_ImportAssignsIDWhenMissing(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newTestStore(t)
+	doc := `{"version":1,"snippets":[{"name":"no-id","body":"true","scope":"global"}]}`
+	result, err := store.Import([]byte(doc))
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+	if result.Added != 1 {
+		t.Fatalf("Import() result = %+v, want added 1", result)
+	}
+	items, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(items) != 1 || items[0].ID == "" {
+		t.Fatalf("imported snippet missing id: %+v", items)
+	}
+}
+
+func TestStore_ImportRejectsInvalidAndLeavesStoreUntouched(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newTestStore(t)
+	if _, err := store.Create(Snippet{Name: "keep", Body: "true"}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	cases := []struct {
+		name string
+		doc  string
+		want error
+	}{
+		{"empty name", `{"version":1,"snippets":[{"id":"x","name":"","body":"true","scope":"global"}]}`, ErrInvalidSnippet},
+		{"sensitive", `{"version":1,"snippets":[{"id":"x","name":"s","body":"true","scope":"global","sensitive":true}]}`, ErrInvalidSnippet},
+		{"duplicate id", `{"version":1,"snippets":[{"id":"dup","name":"a","body":"true","scope":"global"},{"id":"dup","name":"b","body":"true","scope":"global"}]}`, ErrDuplicateID},
+		{"unsupported schema", `{"version":99,"snippets":[]}`, ErrUnsupportedSchema},
+		{"corrupt", `{not json`, ErrCorrupt},
+		{"trailing data", `{"version":1,"snippets":[]} extra`, ErrCorrupt},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := store.Import([]byte(tc.doc)); !errors.Is(err, tc.want) {
+				t.Fatalf("Import(%s) error = %v, want %v", tc.name, err, tc.want)
+			}
+		})
+	}
+
+	items, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(items) != 1 || items[0].Name != "keep" {
+		t.Fatalf("store mutated after failed import: %+v", items)
+	}
+}
+
+func TestStore_ImportTooManySnippets(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newTestStore(t)
+	entries := make([]string, 0, MaxSnippets+1)
+	for i := 0; i < MaxSnippets+1; i++ {
+		entries = append(entries,
+			`{"id":"id-`+strconv.Itoa(i)+`","name":"s","body":"true","scope":"global"}`)
+	}
+	doc := `{"version":1,"snippets":[` + strings.Join(entries, ",") + `]}`
+
+	if _, err := store.Import([]byte(doc)); !errors.Is(err, ErrTooManySnippets) {
+		t.Fatalf("Import() error = %v, want %v", err, ErrTooManySnippets)
+	}
+}

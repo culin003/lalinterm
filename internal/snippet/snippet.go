@@ -35,6 +35,9 @@ const (
 	MaxTag = 64
 	// MaxGroup bounds the group name in bytes.
 	MaxGroup = 64
+	// MaxDocumentSize bounds the whole snippets document in bytes, both on disk
+	// and when importing an external file.
+	MaxDocumentSize = 4 << 20
 )
 
 var (

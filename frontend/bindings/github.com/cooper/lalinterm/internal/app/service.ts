@@ -347,6 +347,22 @@ export function SnippetDelete(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * SnippetExportToFile writes every stored snippet to path as a JSON document.
+ * The file is plaintext and contains no credentials.
+ */
+export function SnippetExportToFile(path: string): $CancellablePromise<void> {
+    return $Call.ByID(1123996318, path);
+}
+
+/**
+ * SnippetImportFromFile reads a snippets JSON file and merges it into the
+ * store. The document is validated in full before anything is written.
+ */
+export function SnippetImportFromFile(path: string): $CancellablePromise<snippet$0.ImportResult> {
+    return $Call.ByID(1353720600, path);
+}
+
+/**
  * SnippetList returns every stored command snippet in display order.
  */
 export function SnippetList(): $CancellablePromise<snippet$0.Snippet[] | null> {

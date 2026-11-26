@@ -6,6 +6,7 @@ export {
 } from "./models.js";
 
 export type {
+    ImportResult,
     Snippet,
     Var
 } from "./models.js";

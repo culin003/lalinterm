@@ -2,6 +2,10 @@ package app
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
 
 	"github.com/cooper/lalinterm/internal/snippet"
 )
@@ -64,6 +68,49 @@ func (s *Service) SnippetReorder(ids []string) error {
 		return errSnippetsUnavailable
 	}
 	return s.snippetStore.Reorder(ids)
+}
+
+// SnippetExportToFile writes every stored snippet to path as a JSON document.
+// The file is plaintext and contains no credentials.
+func (s *Service) SnippetExportToFile(path string) error {
+	if s.snippetStore == nil {
+		return errSnippetsUnavailable
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return errors.New("app: export path is required")
+	}
+	data, err := s.snippetStore.Export()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil { //nolint:gosec // Path is chosen by the user in a file dialog.
+		return fmt.Errorf("app: write snippets file: %w", err)
+	}
+	return nil
+}
+
+// SnippetImportFromFile reads a snippets JSON file and merges it into the
+// store. The document is validated in full before anything is written.
+func (s *Service) SnippetImportFromFile(path string) (snippet.ImportResult, error) {
+	if s.snippetStore == nil {
+		return snippet.ImportResult{}, errSnippetsUnavailable
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return snippet.ImportResult{}, errors.New("app: import path is required")
+	}
+	file, err := os.Open(path) //nolint:gosec // Path is chosen by the user in a file dialog.
+	if err != nil {
+		return snippet.ImportResult{}, fmt.Errorf("app: open snippets file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(file, snippet.MaxDocumentSize+1))
+	if err != nil {
+		return snippet.ImportResult{}, fmt.Errorf("app: read snippets file: %w", err)
+	}
+	return s.snippetStore.Import(data)
 }
 
 // SnippetCheckCommand classifies a fully rendered snippet body using the same

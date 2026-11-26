@@ -24,6 +24,7 @@ function memoryApi() {
   let fail = false
   let decision = 'allow'
   const reorderCalls: string[][] = []
+  const exportCalls: string[] = []
   const api: SnippetApi = {
     async list() {
       if (fail) throw new Error('list failed')
@@ -55,11 +56,21 @@ function memoryApi() {
       if (fail) throw new Error('check failed')
       return decision
     },
+    async exportToFile(path) {
+      if (fail) throw new Error('export failed')
+      exportCalls.push(path)
+    },
+    async importFromFile() {
+      if (fail) throw new Error('import failed')
+      items.push(snippet({ id: `s${items.length + 1}` }))
+      return { added: 1, replaced: 0 }
+    },
   }
   return {
     api,
     items,
     reorderCalls,
+    exportCalls,
     setFail: (value: boolean) => (fail = value),
     setDecision: (value: string) => (decision = value),
   }
@@ -131,6 +142,38 @@ describe('snippets store', () => {
 
     expect(memory.reorderCalls).toEqual([['b', 'a']])
     expect(store.error).toBe('')
+  })
+
+  it('forwards an export request to the chosen path', async () => {
+    const store = useSnippetsStore()
+    const memory = memoryApi()
+    store.setApi(memory.api)
+
+    expect(await store.exportToFile('/tmp/snippets.json')).toBe(true)
+    expect(memory.exportCalls).toEqual(['/tmp/snippets.json'])
+    expect(store.error).toBe('')
+  })
+
+  it('imports from a file and refreshes the list', async () => {
+    const store = useSnippetsStore()
+    const memory = memoryApi()
+    store.setApi(memory.api)
+
+    const result = await store.importFromFile('/tmp/snippets.json')
+
+    expect(result).toEqual({ added: 1, replaced: 0 })
+    expect(store.snippets).toHaveLength(1)
+    expect(store.error).toBe('')
+  })
+
+  it('reports import failures without throwing', async () => {
+    const store = useSnippetsStore()
+    const memory = memoryApi()
+    store.setApi(memory.api)
+    memory.setFail(true)
+
+    expect(await store.importFromFile('/tmp/snippets.json')).toBeNull()
+    expect(store.error).toBe('import failed')
   })
 
   it('filters snippets by scope', async () => {
