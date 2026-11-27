@@ -75,7 +75,18 @@ jobs:
           go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
           "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Install NSIS
-        run: choco install nsis -y --no-progress
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $makensis = @(
+            'C:\Program Files\NSIS',
+            'C:\Program Files (x86)\NSIS',
+            'C:\ProgramData\chocolatey\lib\nsis'
+          ) | ForEach-Object {
+            Get-ChildItem -Path $_ -Filter makensis.exe -Recurse -ErrorAction SilentlyContinue
+          } | Select-Object -First 1
+          if (-not $makensis) { throw 'makensis.exe not found after NSIS install' }
+          $makensis.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Install frontend dependencies
         run: cd frontend; npm ci
       - name: Build and package
