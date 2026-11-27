@@ -178,6 +178,17 @@ function confirmPrompt(accepted: boolean): void {
     </aside>
 
     <main class="workspace">
+      <div v-if="session.notice" class="app-notice" role="status">
+        <span>{{ session.notice }}</span>
+        <button
+          type="button"
+          class="app-notice__close"
+          aria-label="关闭提示"
+          @click="session.clearNotice()"
+        >
+          ×
+        </button>
+      </div>
       <VaultGate v-if="!session.state?.unlocked" />
       <template v-else>
         <!-- 用 v-show 保持视图挂载：切换导航时终端窗格不会被卸载，

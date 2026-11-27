@@ -805,6 +805,13 @@ func keyringUser(id [vaultIDSize]byte) string {
 	return "vault-" + hex.EncodeToString(id[:])
 }
 
+// ValidatePassword reports whether password is acceptable as a master
+// password. Callers use it to reject invalid input before destructive work
+// such as discarding an existing vault.
+func ValidatePassword(password string) error {
+	return validatePassword(password)
+}
+
 func validatePassword(password string) error {
 	if password == "" {
 		return ErrEmptyPassword

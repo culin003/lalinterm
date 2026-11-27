@@ -220,6 +220,37 @@ button {
   overflow: hidden;
 }
 
+/* 重置仓库等一次性操作的结果提示，可手动关闭。 */
+.app-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-raised);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.app-notice > span {
+  flex: 1;
+}
+
+.app-notice__close {
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.app-notice__close:hover {
+  color: var(--text);
+}
+
 /* 所有视图占满主区域且自身不撑高父级；内部内容各自滚动。 */
 .hosts-view,
 .workspace-view,
@@ -1418,6 +1449,62 @@ body.is-resizing * {
 .vault-gate__submit:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.vault-gate__link {
+  display: block;
+  margin: 14px auto 0;
+  padding: 4px 8px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.vault-gate__link:hover {
+  color: var(--text);
+}
+
+.vault-reset {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.vault-reset__warning {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.vault-reset__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.vault-reset__cancel {
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.vault-reset__cancel:hover {
+  border-color: var(--border-strong);
 }
 
 .vault-gate__footer {

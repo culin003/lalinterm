@@ -447,6 +447,21 @@ export function VaultLock(): $CancellablePromise<void> {
 }
 
 /**
+ * VaultReset discards the current vault and starts over with newPassword.
+ * 
+ * The order is deliberate: the reset is written to the audit log first, every
+ * existing file in the config directory is then moved into a timestamped
+ * backup subdirectory, and only then is a brand new empty vault created. The
+ * old master password never unlocks anything again, but the old files are
+ * preserved for manual recovery. The returned value is the backup directory
+ * name relative to the config directory (empty when there was nothing to back
+ * up).
+ */
+export function VaultReset(newPassword: string): $CancellablePromise<string> {
+    return $Call.ByID(1860354201, newPassword);
+}
+
+/**
  * VaultState reports whether a vault file exists and whether it is unlocked.
  */
 export function VaultState(): $CancellablePromise<$models.VaultState> {

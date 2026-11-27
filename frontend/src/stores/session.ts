@@ -32,6 +32,7 @@ export const useSessionStore = defineStore('session', () => {
   const busy = ref(false)
   const error = ref('')
   const connected = ref(false)
+  const notice = ref('')
 
   let eventsStarted = false
 
@@ -94,6 +95,30 @@ export const useSessionStore = defineStore('session', () => {
     } finally {
       busy.value = false
     }
+  }
+
+  // 忘记主密码时丢弃旧仓库：后端先写审计日志，再把旧文件移入带时间戳的
+  // 备份目录，最后用新密码创建空仓库。
+  async function resetVault(newPassword: string): Promise<boolean> {
+    busy.value = true
+    error.value = ''
+    try {
+      const backup = await AppService.VaultReset(newPassword)
+      await loadState()
+      notice.value = backup
+        ? `仓库已重置，请使用新的主密码。旧数据已备份到配置目录下的 ${backup} 文件夹。`
+        : '仓库已重置，请使用新的主密码。'
+      return true
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : String(cause)
+      return false
+    } finally {
+      busy.value = false
+    }
+  }
+
+  function clearNotice(): void {
+    notice.value = ''
   }
 
   async function lock(): Promise<void> {
@@ -177,10 +202,13 @@ export const useSessionStore = defineStore('session', () => {
     busy,
     error,
     connected,
+    notice,
     startEvents,
     loadState,
     createVault,
     unlock,
+    resetVault,
+    clearNotice,
     lock,
     loadHosts,
     addHost,
