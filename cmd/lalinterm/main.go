@@ -56,6 +56,9 @@ func runMain(args []string) int {
 
 func run() error {
 	logging.Setup()
+	if err := ensureWebView2Runtime(); err != nil {
+		return err
+	}
 	setDefaultBackend()
 
 	configDir, err := os.UserConfigDir()
