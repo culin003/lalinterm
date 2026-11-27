@@ -1658,7 +1658,7 @@ body.is-resizing * {
   padding-top: 4px;
 }
 
-.modal__footer button:not(.primary-button) {
+.modal__footer button:not(.primary-button):not(.danger-button) {
   padding: 8px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
