@@ -12,6 +12,14 @@
 | Fedora / RHEL / Rocky | `sudo dnf install gtk4 webkitgtk6.0` |
 | Arch Linux / Manjaro | `sudo pacman -S gtk4 webkitgtk-6.0` |
 
+## 启动自检
+
+`lalinterm` 是静态启动器，运行前会检查 GTK 4 / WebKitGTK 6.0 是否可加载。
+缺少依赖时不会静默退出，而是弹出系统对话框（zenity / kdialog / xmessage，
+都不可用时写入 stderr），直接给出对应发行版的安装命令。
+
+`lalinterm` 与 `lalinterm.bin` 必须位于同一目录：前者负责检查，后者是程序本体。
+
 ## 安装
 
 1. 解压压缩包：
@@ -21,14 +29,14 @@
    cd lalinterm-*/
    ```
 
-2. 将可执行文件放入 `PATH`（二选一）：
+2. 将启动器与主程序一起放入 `PATH`（二选一）：
 
    ```bash
    # 仅当前用户
-   install -Dm755 lalinterm ~/.local/bin/lalinterm
+   install -Dm755 -t ~/.local/bin lalinterm lalinterm.bin
 
    # 全系统（需要 sudo）
-   sudo install -Dm755 lalinterm /usr/local/bin/lalinterm
+   sudo install -Dm755 -t /usr/local/bin lalinterm lalinterm.bin
    ```
 
 3. 可选：注册桌面菜单项和图标：

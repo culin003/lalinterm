@@ -115,7 +115,12 @@ tasks:
         STAGE="{{.ROOT_DIR}}/bin/${NAME}"
         rm -rf "$STAGE"
         mkdir -p "$STAGE"
-        cp "{{.ROOT_DIR}}/bin/{{.APP_NAME}}" "$STAGE/"
+        cp "{{.ROOT_DIR}}/bin/{{.APP_NAME}}" "$STAGE/{{.APP_NAME}}.bin"
+        # GUI 程序在 ELF 层依赖 GTK4/WebKitGTK，缺库时动态加载器会在进入 Go
+        # 代码前终止进程，因此用静态启动器先做依赖检查并给出安装提示。
+        (cd "{{.ROOT_DIR}}" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
+          go build -trimpath -buildvcs=false -ldflags="-w -s" \
+          -o "$STAGE/{{.APP_NAME}}" ./cmd/lalinterm-launcher)
         cp "{{.ROOT_DIR}}/build/linux/{{.APP_NAME}}.desktop" "$STAGE/"
         cp "{{.ROOT_DIR}}/build/icons/128x128.png" "$STAGE/{{.APP_NAME}}.png"
         cp "{{.ROOT_DIR}}/build/linux/INSTALL.md" "$STAGE/INSTALL.md"

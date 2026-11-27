@@ -154,7 +154,7 @@ go test -run TestLiveSSH ./internal/app
 ## 打包与签名
 
 - 许可证：MIT，全文见仓库根目录 [LICENSE](LICENSE)。
-- Linux：GTK4 + WebKitGTK 6.0；`wails3 task package` 产出 `bin/lalinterm-<version>-linux-<arch>.tar.gz` 与同名 `.sha256` 校验和，内含 README 与 LICENSE。
+- Linux：GTK4 + WebKitGTK 6.0；`wails3 task package` 产出 `bin/lalinterm-<version>-linux-<arch>.tar.gz` 与同名 `.sha256` 校验和，内含 README 与 LICENSE。压缩包内的 `lalinterm` 是静态启动器，负责在缺库时给出安装提示；`lalinterm.bin` 是 GUI 程序本体，两者须放在同一目录。
 - Windows：WebView2；`wails3 task package` 产出 `bin/lalinterm-<version>-<arch>-installer.exe` 与同名 `.sha256` 校验和，安装包包含许可页。
 - `gtk3` 构建标签仅作为旧系统回退，不作为默认配置。
 - 版本号由 `git describe` 注入，`./bin/lalinterm --version` 可校验；安装包版本号取最近标签并转换为纯数字。
