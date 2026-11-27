@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/cooper/lalinterm/internal/fsutil"
 )
 
 // writeFileAtomic writes data to a temporary file in the target directory,
@@ -43,12 +45,7 @@ func writeFileAtomic(path string, data []byte) error {
 
 	// Persist the rename itself; a crash before this only loses the newest
 	// entries, never corrupts the old file.
-	dirFile, err := os.Open(dir) //nolint:gosec // The directory is app-controlled.
-	if err != nil {
-		return fmt.Errorf("hostkey: open directory: %w", err)
-	}
-	defer func() { _ = dirFile.Close() }()
-	if err := dirFile.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
+	if err := fsutil.SyncDir(dir); err != nil {
 		return fmt.Errorf("hostkey: sync directory: %w", err)
 	}
 

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/cooper/lalinterm/internal/fsutil"
 )
 
 const (
@@ -227,12 +229,7 @@ func writeAtomic(path string, data []byte) error {
 		return fmt.Errorf("settings: rename: %w", err)
 	}
 
-	dirFile, err := os.Open(dir) //nolint:gosec // Directory is app-controlled.
-	if err != nil {
-		return fmt.Errorf("settings: open directory: %w", err)
-	}
-	defer func() { _ = dirFile.Close() }()
-	if err := dirFile.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
+	if err := fsutil.SyncDir(dir); err != nil {
 		return fmt.Errorf("settings: sync directory: %w", err)
 	}
 
