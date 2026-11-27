@@ -2,15 +2,15 @@
 
 Lalinterm 是一个基于 Go + Wails v3 + Vue 3 的 SSH 管理桌面应用，目标是把终端会话、SFTP、跳板、隧道、批量操作和 AI 辅助整合到一个工作区中。
 
-当前状态：**后端模块已接入 Wails 桌面应用，可完成解锁、主机管理、SSH 终端、SFTP 浏览，以及内置 AI 对话、工具审批与 MCP 接入**。
+当前状态：**v1 功能已实现并通过 `make verify` 质量门禁**，覆盖解锁与主机管理、SSH 终端、SFTP、跳板、隧道、批量操作、审计，以及内置 AI 对话/工具审批与 MCP 接入。首次发布面向 Linux（GTK4 + WebKitGTK 6.0）与 Windows（WebView2，NSIS 安装包）。
 
 ## 技术栈
 
 - Go 1.27
-- Wails v3.1.0（Linux 使用 GTK4 + WebKitGTK 6.0）
+- Wails v3.1.0（Linux 使用 GTK4 + WebKitGTK 6.0，Windows 使用 WebView2）
 - Vue 3 + TypeScript + Vite + Pinia
-- xterm.js（后续终端里程碑引入）
-- `golang.org/x/crypto/ssh`、`github.com/pkg/sftp`（后续里程碑引入）
+- xterm.js（`@xterm/xterm`，终端渲染与 Fit/Search/WebLinks 插件）
+- `golang.org/x/crypto/ssh`、`github.com/pkg/sftp`（SSH 连接、PTY 与 SFTP 传输）
 - `go.uber.org/goleak`（MIT，测试期 goroutine 泄漏检查）
 
 设计与规范：
@@ -153,11 +153,14 @@ go test -run TestLiveSSH ./internal/app
 
 ## 打包与签名
 
-- Linux 优先：GTK4 + WebKitGTK 6.0；`wails3 build` 默认产出 `bin/lalinterm`。
+- 许可证：MIT，全文见仓库根目录 [LICENSE](LICENSE)。
+- Linux：GTK4 + WebKitGTK 6.0；`wails3 task package` 产出 `bin/lalinterm-<version>-linux-<arch>.tar.gz` 与同名 `.sha256` 校验和，内含 README 与 LICENSE。
+- Windows：WebView2；`wails3 task package` 产出 `bin/lalinterm-<version>-<arch>-installer.exe` 与同名 `.sha256` 校验和，安装包包含许可页。
 - `gtk3` 构建标签仅作为旧系统回退，不作为默认配置。
-- 版本号由 `git describe` 注入，`./bin/lalinterm --version` 可校验。
-- 正式发布包需在 CI 中完成 GPG/代码签名；私钥不进入仓库，仅通过 CI secret 提供。
+- 版本号由 `git describe` 注入，`./bin/lalinterm --version` 可校验；安装包版本号取最近标签并转换为纯数字。
+- v1 发布包暂未做 GPG/代码签名，请以 Release 页面的 `.sha256` 校验下载内容；密钥型签名后续版本再引入。
 - v1 不包含自动更新；用户手动下载新版本。
+- 推送 `v*` 标签会触发 `.github/workflows/release.yml`，在 Linux 与 Windows 上构建并自动附加到 GitHub Release。
 
 ## 质量门禁
 

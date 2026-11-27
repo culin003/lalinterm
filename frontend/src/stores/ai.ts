@@ -12,7 +12,7 @@ import { ref } from 'vue'
 import { eventData } from '../lib/wailsEvent'
 
 export type AiEventType =
-  'user' | 'delta' | 'done' | 'error' | 'tool_call' | 'tool_result' | 'approval'
+  'user' | 'delta' | 'done' | 'error' | 'tool_call' | 'tool_result' | 'tool_ui' | 'approval'
 export type AiToolCall = { name: string; input: string }
 
 export interface AiEvent {
@@ -20,6 +20,8 @@ export interface AiEvent {
   type: AiEventType
   text: string
   at: number
+  /** Structured client hint from a tool result; only present on tool_ui events. */
+  data?: unknown
 }
 
 export interface AiConversation {
@@ -93,6 +95,7 @@ export const useAiStore = defineStore('ai', () => {
         type: AiEventType
         text?: string
         error?: string
+        data?: unknown
       }>(event)
       if (payload) receiveEvent(payload)
     })
@@ -128,12 +131,14 @@ export const useAiStore = defineStore('ai', () => {
     type: AiEventType
     text?: string
     error?: string
+    data?: unknown
   }): void {
     const conversation = conversationFor(payload.pane_id)
     if (conversation.turnID && payload.turn_id !== conversation.turnID) return
     push(payload.pane_id, {
       type: payload.type,
       text: payload.type === 'error' ? (payload.error ?? '') : (payload.text ?? ''),
+      data: payload.data,
     })
     if (payload.type === 'done' || payload.type === 'error') {
       conversation.busy = false

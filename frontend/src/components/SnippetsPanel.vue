@@ -241,8 +241,22 @@ async function saveEditor(): Promise<void> {
   const name = editor.name.trim()
   const body = editor.body.trim()
   if (!name || !body) return
-  const scopeRef = editor.scope === Scope.ScopeGlobal ? '' : editor.scopeRef.trim()
-  if (editor.scope !== Scope.ScopeGlobal && !scopeRef) return
+  // 当前主机范围没有可见输入框，scope_ref 取当前面板主机；编辑已有片段时沿用其原值。
+  const scopeRef =
+    editor.scope === Scope.ScopeGlobal
+      ? ''
+      : editor.scope === Scope.ScopeHost
+        ? editor.scopeRef.trim() || props.hostId.trim()
+        : editor.scopeRef.trim()
+  if (editor.scope === Scope.ScopeHost && !scopeRef) {
+    blocked.value = '请先选择主机再保存当前主机片段'
+    return
+  }
+  if (editor.scope === Scope.ScopeTag && !scopeRef) {
+    blocked.value = '请填写标签名'
+    return
+  }
+  blocked.value = ''
 
   const variables: Var[] = analyzeVariables(body)
     .filter((ref) => !isBuiltinVariable(ref.name))

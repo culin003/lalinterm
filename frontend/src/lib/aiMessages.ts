@@ -9,8 +9,14 @@ export interface ChatMessage {
   at: number
 }
 
-// 工具调用、工具结果和审批事件不进入对话流：审批由审批卡片承载，其余只记审计日志。
-const hiddenEvents: ReadonlySet<AiEventType> = new Set(['tool_call', 'tool_result', 'approval'])
+// 工具调用、工具结果、客户端提示和审批事件不进入对话流：审批由审批卡片承载，
+// 片段建议由建议卡片承载，其余只记审计日志。
+const hiddenEvents: ReadonlySet<AiEventType> = new Set([
+  'tool_call',
+  'tool_result',
+  'tool_ui',
+  'approval',
+])
 
 export function foldAiEvents(events: AiEvent[]): ChatMessage[] {
   const out: ChatMessage[] = []

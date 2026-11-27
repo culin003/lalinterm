@@ -17,10 +17,11 @@ import (
 
 const (
 	defaultConcurrency = 3
-	maxConcurrency     = 8
-	maxTransferFiles   = 100_000
-	maxTransferDepth   = 64
-	progressInterval   = 100 * time.Millisecond
+	// MaxConcurrency is the upper bound accepted by Transfer.
+	MaxConcurrency   = 8
+	maxTransferFiles = 100_000
+	maxTransferDepth = 64
+	progressInterval = 100 * time.Millisecond
 )
 
 // ConflictPolicy decides what happens when a destination already exists.
@@ -73,8 +74,8 @@ func Transfer(ctx context.Context, source FileSystem, sourcePath string, destina
 	if opts.Concurrency == 0 {
 		opts.Concurrency = defaultConcurrency
 	}
-	if opts.Concurrency < 1 || opts.Concurrency > maxConcurrency {
-		return fmt.Errorf("sftp: concurrency must be between 1 and %d", maxConcurrency)
+	if opts.Concurrency < 1 || opts.Concurrency > MaxConcurrency {
+		return fmt.Errorf("sftp: concurrency must be between 1 and %d", MaxConcurrency)
 	}
 	if opts.Conflict == "" {
 		opts.Conflict = ConflictAsk

@@ -26,7 +26,9 @@ export function createAiApi(): AiApi {
       return (await AppService.AIProfileList()) ?? []
     },
     async saveProfile(input) {
-      return await AppService.AIProfileCreate(input)
+      return input.id
+        ? await AppService.AIProfileUpdate(input)
+        : await AppService.AIProfileCreate(input)
     },
     async deleteProfile(id) {
       await AppService.AIProfileDelete(id)

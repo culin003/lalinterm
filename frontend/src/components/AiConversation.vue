@@ -8,10 +8,14 @@ import { computed, nextTick, ref, watch } from 'vue'
 
 import { insertCommand } from '../lib/terminalInput'
 import { foldAiEvents, type ChatMessage } from '../lib/aiMessages'
+import { renderTemplate } from '../lib/snippetTemplate'
 import { useAiStore, type AiConversation } from '../stores/ai'
+import { useCommandHistoryStore } from '../stores/commandHistory'
 import { useSessionStore } from '../stores/session'
 import { useSettingsStore } from '../stores/settings'
 import { useSnippetsStore } from '../stores/snippets'
+import { useTerminalStore } from '../stores/terminal'
+import ConfirmDialog from './ConfirmDialog.vue'
 import InputDialog from './InputDialog.vue'
 
 const props = defineProps<{
@@ -20,9 +24,11 @@ const props = defineProps<{
 }>()
 
 const ai = useAiStore()
+const history = useCommandHistoryStore()
 const session = useSessionStore()
 const settings = useSettingsStore()
 const snippets = useSnippetsStore()
+const terminal = useTerminalStore()
 const prompt = ref('')
 const selectedText = ref('')
 const attachments = ref<AIAttachment[]>([])
@@ -71,6 +77,86 @@ const consentVisible = computed(
   () => ai.pendingConsent !== null && ai.pendingConsent.paneID === props.paneId,
 )
 const approvals = computed(() => ai.approvals[props.paneId] ?? [])
+const connected = computed(() => terminal.panes[props.paneId]?.status === 'connected')
+
+interface SnippetHint {
+  type: 'snippet'
+  snippet_id: string
+  name: string
+  body: string
+  variables: Record<string, string>
+}
+
+interface SnippetSuggestion {
+  key: number
+  snippetID: string
+  name: string
+  rendered: string
+  missing: string[]
+}
+
+const pendingSnippetInsert = ref<{ rendered: string; name: string; snippetID: string } | null>(null)
+
+// 模型通过 resolve_snippet 只返回片段 ID、正文与变量；这里在本地重新渲染，
+// 插入前仍走与片段面板完全相同的策略检查，绝不因为来自 AI 就跳过确认。
+const snippetSuggestions = computed<SnippetSuggestion[]>(() => {
+  const ctx = terminal.context(props.paneId)
+  const out: SnippetSuggestion[] = []
+  for (const event of conversation.value.events) {
+    if (event.type !== 'tool_ui') continue
+    const hint = event.data as SnippetHint | undefined
+    if (!hint || hint.type !== 'snippet') continue
+    const merged: Record<string, string> = { ...hint.variables }
+    if (!merged.cwd && ctx.cwd) merged.cwd = ctx.cwd
+    if (!merged.selection && ctx.selection) merged.selection = ctx.selection
+    const result = renderTemplate(hint.body, merged)
+    out.push({
+      key: event.id,
+      snippetID: hint.snippet_id,
+      name: hint.name,
+      rendered: result.text,
+      missing: result.missing,
+    })
+  }
+  return out
+})
+
+async function insertSnippet(suggestion: SnippetSuggestion): Promise<void> {
+  insertError.value = ''
+  if (suggestion.missing.length > 0) {
+    insertError.value = `片段还缺变量：${suggestion.missing.join('、')}`
+    return
+  }
+  if (!connected.value) {
+    insertError.value = '当前终端未连接，无法写入命令。'
+    return
+  }
+  const decision = await snippets.checkCommand(suggestion.rendered)
+  if (decision === 'allow') {
+    writeSnippet(suggestion)
+    return
+  }
+  if (decision === 'confirm') {
+    pendingSnippetInsert.value = {
+      rendered: suggestion.rendered,
+      name: suggestion.name,
+      snippetID: suggestion.snippetID,
+    }
+    return
+  }
+  insertError.value = '该命令被策略引擎判定为禁止执行，已阻止插入。'
+}
+
+function writeSnippet(item: { rendered: string; name: string; snippetID: string }): void {
+  history.send(props.paneId, item.rendered)
+  void snippets.recordUse(item.snippetID)
+}
+
+function confirmSnippetInsert(): void {
+  const pending = pendingSnippetInsert.value
+  pendingSnippetInsert.value = null
+  if (pending) writeSnippet(pending)
+}
 
 function renderMarkdown(text: string): string {
   const html = marked.parse(text, { async: false, gfm: true, breaks: true }) as string
@@ -230,6 +316,26 @@ async function cancel(): Promise<void> {
         </div>
       </template>
 
+      <div v-for="suggestion in snippetSuggestions" :key="suggestion.key" class="ai-chat__snippet">
+        <div class="ai-chat__snippet-head">
+          <span class="ai-chat__snippet-label">复用片段</span>
+          <span class="ai-chat__snippet-name">{{ suggestion.name }}</span>
+        </div>
+        <code class="ai-chat__snippet-cmd">{{ suggestion.rendered }}</code>
+        <p v-if="suggestion.missing.length" class="ai-chat__snippet-missing">
+          缺少变量：{{ suggestion.missing.join('、') }}
+        </p>
+        <div class="ai-chat__snippet-actions">
+          <button
+            type="button"
+            :disabled="suggestion.missing.length > 0 || !connected"
+            @click="insertSnippet(suggestion)"
+          >
+            插入终端
+          </button>
+        </div>
+      </div>
+
       <div v-if="conversation.busy" class="ai-chat__row ai-chat__row--assistant">
         <span class="ai-chat__avatar">AI</span>
         <div class="ai-chat__bubble ai-chat__typing"><i></i><i></i><i></i></div>
@@ -332,6 +438,16 @@ async function cancel(): Promise<void> {
       confirm-label="保存"
       @confirm="confirmSave"
       @cancel="saveCommand = ''"
+    />
+
+    <ConfirmDialog
+      v-if="pendingSnippetInsert"
+      title="危险命令确认"
+      :message="`策略判定该片段需要确认，确认后仅写入输入行：${pendingSnippetInsert.rendered}`"
+      confirm-label="仍要插入"
+      danger
+      @confirm="confirmSnippetInsert"
+      @cancel="pendingSnippetInsert = null"
     />
   </section>
 </template>

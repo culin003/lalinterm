@@ -66,6 +66,9 @@ const (
 	EventToolCall EventType = "tool_call"
 	// EventToolResult reports a tool result.
 	EventToolResult EventType = "tool_result"
+	// EventToolUI carries a structured client hint returned by a tool in its
+	// "ui" envelope. It is never shown to the model.
+	EventToolUI EventType = "tool_ui"
 	// EventApproval asks the user to approve a tool call.
 	EventApproval EventType = "approval"
 	// EventDone ends the turn.
@@ -76,10 +79,11 @@ const (
 
 // Event is one streamed AI event.
 type Event struct {
-	Type  EventType `json:"type"`
-	Text  string    `json:"text,omitempty"`
-	Call  *ToolCall `json:"call,omitempty"`
-	Error string    `json:"error,omitempty"`
+	Type  EventType       `json:"type"`
+	Text  string          `json:"text,omitempty"`
+	Call  *ToolCall       `json:"call,omitempty"`
+	Data  json.RawMessage `json:"data,omitempty"`
+	Error string          `json:"error,omitempty"`
 }
 
 // Publisher receives AI events. It must not block.
@@ -335,6 +339,9 @@ func (o *Orchestrator) runTool(
 		o.record(call, "allowed")
 	}
 
+	ui := extractToolUI(result)
+	result = stripToolUI(result)
+
 	handle := o.toolStore.Put(call.Name, result)
 	presentation := SanitizeToolOutput(string(result))
 	if len(presentation) > maxToolResultPresentation {
@@ -348,7 +355,42 @@ func (o *Orchestrator) runTool(
 		Name:       call.Name,
 		Content:    content,
 	})
+	if ui != nil {
+		_ = emit(Event{Type: EventToolUI, Call: &call, Data: ui})
+	}
 	return emit(Event{Type: EventToolResult, Call: &call, Text: content})
+}
+
+// extractToolUI pulls the optional "ui" envelope out of a tool result. Tools
+// use it to send structured hints to the client without exposing them to the
+// model.
+func extractToolUI(result json.RawMessage) json.RawMessage {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(result, &envelope); err != nil {
+		return nil
+	}
+	ui, ok := envelope["ui"]
+	if !ok || len(ui) == 0 || string(ui) == "null" {
+		return nil
+	}
+	return ui
+}
+
+// stripToolUI removes the "ui" envelope so the model only sees the tool data.
+func stripToolUI(result json.RawMessage) json.RawMessage {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(result, &envelope); err != nil {
+		return result
+	}
+	if _, ok := envelope["ui"]; !ok {
+		return result
+	}
+	delete(envelope, "ui")
+	stripped, err := json.Marshal(envelope)
+	if err != nil {
+		return result
+	}
+	return stripped
 }
 
 func (o *Orchestrator) record(call ToolCall, decision string) {

@@ -132,15 +132,7 @@ onMounted(() => {
               v-model.number="store.settings.behavior.sftp_concurrency"
               type="number"
               min="1"
-              max="32"
-          /></label>
-          <label
-            >广播并发
-            <input
-              v-model.number="store.settings.behavior.broadcast_concurrency"
-              type="number"
-              min="1"
-              max="32"
+              max="8"
           /></label>
           <label
             >命令超时（秒）<input

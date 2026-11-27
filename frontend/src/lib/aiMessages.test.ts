@@ -27,12 +27,13 @@ describe('foldAiEvents', () => {
       event(2, 'delta', 'looking'),
       event(3, 'tool_call', 'exec_command'),
       event(4, 'tool_result', 'output'),
-      event(5, 'approval'),
-      event(6, 'delta', ' done'),
+      event(5, 'tool_ui', ''),
+      event(6, 'approval'),
+      event(7, 'delta', ' done'),
     ])
     expect(messages).toEqual([
       { id: 1, role: 'user', text: 'check disk', at: 1 },
-      { id: 2, role: 'assistant', text: 'looking done', at: 6 },
+      { id: 2, role: 'assistant', text: 'looking done', at: 7 },
     ])
   })
 

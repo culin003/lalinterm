@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import { useSessionStore } from '../stores/session'
+import { useSettingsStore } from '../stores/settings'
 import { useTerminalStore } from '../stores/terminal'
 import { useWorkspaceStore } from '../stores/workspace'
-import { nextTabTitle, paneIds, type SplitDirection } from '../workspace/layout'
+import { nextTabTitle, paneIds, type SplitDirection, type Tab } from '../workspace/layout'
+import ConfirmDialog from './ConfirmDialog.vue'
 import LayoutNodeView from './LayoutNodeView.vue'
 import RightPanel from './RightPanel.vue'
 import TabBar from './TabBar.vue'
@@ -12,6 +14,24 @@ import TabBar from './TabBar.vue'
 const store = useWorkspaceStore()
 const session = useSessionStore()
 const terminal = useTerminalStore()
+const settings = useSettingsStore()
+const closeTarget = ref<Tab | null>(null)
+
+// 关闭确认打开时先挂起，确认后再真正移除标签。
+function requestClose(tabId: string): void {
+  if (!(settings.settings?.behavior.close_confirm ?? true)) {
+    store.closeTab(tabId)
+    return
+  }
+  closeTarget.value = store.workspace.tabs.find((tab) => tab.id === tabId) ?? null
+  if (!closeTarget.value) store.closeTab(tabId)
+}
+
+function confirmClose(): void {
+  const tab = closeTarget.value
+  closeTarget.value = null
+  if (tab) store.closeTab(tab.id)
+}
 
 const activeTab = computed(() =>
   store.workspace.tabs.find((tab) => tab.id === store.workspace.active_tab_id),
@@ -81,7 +101,7 @@ function openSftpTab(tabId: string): void {
       :tabs="store.workspace.tabs"
       :active-id="store.workspace.active_tab_id ?? ''"
       @select="store.activate"
-      @close="store.closeTab"
+      @close="requestClose"
       @rename="store.rename"
       @duplicate="duplicateTab"
       @sftp="openSftpTab"
@@ -139,5 +159,15 @@ function openSftpTab(tabId: string): void {
         <span class="status-bar__label">BUFFER</span> {{ bufferLines }} 行
       </span>
     </footer>
+
+    <ConfirmDialog
+      v-if="closeTarget"
+      title="关闭标签"
+      :message="`确定关闭「${closeTarget.title}」吗？该标签内的挂载元素与连接会被释放。`"
+      confirm-label="关闭"
+      danger
+      @confirm="confirmClose"
+      @cancel="closeTarget = null"
+    />
   </section>
 </template>

@@ -217,8 +217,9 @@ func (s *Service) SftpDownload(downloadID, hostID, remotePath, localDir string) 
 	}
 	if err := remotesftp.Transfer(ctx, session.fs, remotePath, local, name,
 		remotesftp.TransferOptions{
-			Recursive: entry.IsDir,
-			Conflict:  remotesftp.ConflictRename,
+			Recursive:   entry.IsDir,
+			Conflict:    remotesftp.ConflictRename,
+			Concurrency: transferConcurrency(s.behaviorSettings().SFTPConcurrency),
 			Progress: func(p remotesftp.Progress) {
 				s.emitSftpProgress(downloadID, p)
 			},
@@ -311,8 +312,9 @@ func (s *Service) SftpUpload(transferID, hostID, localPath, remoteDir string) (s
 	}
 	if err := remotesftp.Transfer(ctx, local, localPath, session.fs, dest,
 		remotesftp.TransferOptions{
-			Recursive: entry.IsDir,
-			Conflict:  remotesftp.ConflictRename,
+			Recursive:   entry.IsDir,
+			Conflict:    remotesftp.ConflictRename,
+			Concurrency: transferConcurrency(s.behaviorSettings().SFTPConcurrency),
 			Progress: func(p remotesftp.Progress) {
 				s.emitSftpProgress(transferID, p)
 			},

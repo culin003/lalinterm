@@ -13,6 +13,7 @@ import (
 
 	lalinterm "github.com/cooper/lalinterm"
 	"github.com/cooper/lalinterm/internal/app"
+	"github.com/cooper/lalinterm/internal/logging"
 )
 
 // version is injected at build time via -ldflags "-X main.version=...".
@@ -54,6 +55,7 @@ func runMain(args []string) int {
 }
 
 func run() error {
+	logging.Setup()
 	setDefaultBackend()
 
 	configDir, err := os.UserConfigDir()

@@ -6,3 +6,5 @@ frontend/dist
 frontend/node_modules
 frontend/coverage
 .DS_Store
+# 本地运行时数据目录（可能含凭据/会话，体积大），绝不入库
+/home/

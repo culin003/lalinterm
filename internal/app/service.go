@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/cooper/lalinterm/internal/logging"
 	"github.com/cooper/lalinterm/internal/settings"
 	"github.com/cooper/lalinterm/internal/snippet"
 	"github.com/cooper/lalinterm/internal/workspace"
@@ -55,6 +56,10 @@ func NewServiceWithOptions(opts ServiceOptions) *Service {
 		}
 		if store, err := settings.NewStore(filepath.Join(opts.ConfigDir, "settings.json")); err == nil {
 			service.settingsStore = store
+			// 启动时先应用日志级别，避免早期日志被默认级别过滤。
+			if loaded, loadErr := store.Load(); loadErr == nil {
+				logging.Set(loaded.Advanced.LogLevel)
+			}
 		}
 		if store, err := snippet.NewStore(filepath.Join(opts.ConfigDir, "snippets.json")); err == nil {
 			service.snippetStore = store
@@ -102,6 +107,7 @@ func (s *Service) SettingsLoad() (settings.Settings, error) {
 	}
 	loaded, err := s.settingsStore.Load()
 	if err == nil {
+		logging.Set(loaded.Advanced.LogLevel)
 		s.rt.mu.Lock()
 		s.rt.aiAllowExec = loaded.AI.AllowCommandExecution
 		s.rt.mu.Unlock()
@@ -117,6 +123,7 @@ func (s *Service) SettingsSave(value settings.Settings) error {
 	if err := s.settingsStore.Save(value); err != nil {
 		return err
 	}
+	logging.Set(value.Advanced.LogLevel)
 	s.rt.mu.Lock()
 	s.rt.aiAllowExec = value.AI.AllowCommandExecution
 	s.rt.mu.Unlock()

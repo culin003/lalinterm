@@ -12,6 +12,8 @@ const hostID = ref('')
 const path = ref('')
 const entries = ref<FileRow[]>([])
 const error = ref('')
+// 快速切换主机/目录时丢弃过期响应。
+let seq = 0
 
 const hosts = computed(() => session.hosts)
 
@@ -22,12 +24,14 @@ onMounted(() => {
 
 async function refresh(): Promise<void> {
   error.value = ''
+  const current = ++seq
   if (!hostID.value) {
     entries.value = []
     return
   }
   try {
     const result = (await AppService.SftpList(hostID.value, path.value)) ?? []
+    if (current !== seq) return
     entries.value = result.map((entry: Entry) => ({
       name: entry.name,
       size: entry.size,
@@ -39,6 +43,7 @@ async function refresh(): Promise<void> {
       if (first?.path) path.value = first.path.split('/').slice(0, -1).join('/') || '/'
     }
   } catch (cause) {
+    if (current !== seq) return
     error.value = cause instanceof Error ? cause.message : String(cause)
   }
 }

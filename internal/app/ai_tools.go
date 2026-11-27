@@ -18,16 +18,16 @@ import (
 	"github.com/cooper/lalinterm/internal/agent"
 	"github.com/cooper/lalinterm/internal/audit"
 	"github.com/cooper/lalinterm/internal/connection"
+	"github.com/cooper/lalinterm/internal/host"
 	"github.com/cooper/lalinterm/internal/policy"
 	remotesftp "github.com/cooper/lalinterm/internal/sftp"
 	"github.com/cooper/lalinterm/internal/snippet"
 )
 
 const (
-	maxAICommandBytes   = 64 << 10
-	maxAICommandTimeout = 60 * time.Second
-	maxAIFileBytes      = 64 << 10
-	maxAIReadLines      = 200
+	maxAICommandBytes = 64 << 10
+	maxAIFileBytes    = 64 << 10
+	maxAIReadLines    = 200
 )
 
 var (
@@ -52,6 +52,13 @@ func (r *appRuntime) registerAITools(registry *agent.Registry) error {
 			InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 			ReadOnly:    true,
 			Handler:     r.toolListSnippets,
+		},
+		{
+			Name:        "resolve_snippet",
+			Description: "把一条命令片段渲染成最终命令；只读，不会执行也不会写入终端。优先复用已有片段：先用 list_snippets 找到片段，再用本工具填入变量并得到渲染结果。返回缺失变量与策略风险等级。scope 为 host/tag 的片段需要传入 pane_id 才能校验",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"snippet_id":{"type":"string"},"variables":{"type":"object","additionalProperties":{"type":"string"}},"pane_id":{"type":"string"}},"required":["snippet_id"]}`),
+			ReadOnly:    true,
+			Handler:     r.toolResolveSnippet,
 		},
 		{
 			Name:        "get_session_info",
@@ -220,6 +227,157 @@ func (r *appRuntime) toolListSnippets(_ context.Context, _ json.RawMessage) (jso
 	return json.Marshal(map[string]any{"snippets": out})
 }
 
+// toolResolveSnippet renders a saved snippet into its final command. It is
+// read-only: nothing is executed and nothing is written to the terminal. The
+// rendered command is returned as data for the model; the frontend still runs
+// the same policy check before inserting. The "ui" envelope tells the client
+// which snippet produced it so the panel can offer the snippet insert path.
+func (r *appRuntime) toolResolveSnippet(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+	var params struct {
+		SnippetID string            `json:"snippet_id"`
+		Variables map[string]string `json:"variables"`
+		PaneID    string            `json:"pane_id"`
+	}
+	if err := toolInput(input, &params); err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	store, aiPolicy := r.snippetStore, r.aiPolicy
+	r.mu.RUnlock()
+	if store == nil || aiPolicy == nil {
+		return nil, errors.New("app: vault is locked")
+	}
+	item, err := store.Get(params.SnippetID)
+	if err != nil {
+		return nil, err
+	}
+
+	var hostID string
+	if params.PaneID != "" {
+		r.mu.RLock()
+		if entry := r.sessions[params.PaneID]; entry != nil {
+			hostID = entry.hostID
+		}
+		r.mu.RUnlock()
+	}
+	if err := r.snippetScopeError(ctx, item, hostID); err != nil {
+		return json.Marshal(map[string]any{
+			"snippet_id": item.ID,
+			"name":       item.Name,
+			"error":      err.Error(),
+		})
+	}
+
+	values := make(map[string]string, len(item.Variables)+len(params.Variables))
+	for _, v := range item.Variables {
+		if v.Default != "" {
+			values[v.Name] = v.Default
+		}
+	}
+	for name, value := range params.Variables {
+		values[name] = value
+	}
+	r.fillSnippetBuiltins(ctx, values, hostID)
+
+	command, missing := snippet.Render(item.Body, values)
+	if len(command) > maxAICommandBytes {
+		return nil, fmt.Errorf("%w: rendered snippet too large", errAIToolInput)
+	}
+	// Always emit an array so the model can distinguish "no missing vars"
+	// from an absent field.
+	if missing == nil {
+		missing = []string{}
+	}
+
+	out := map[string]any{
+		"snippet_id": item.ID,
+		"name":       item.Name,
+		"body":       item.Body,
+		"variables":  values,
+		"missing":    missing,
+		"command":    command,
+	}
+	if len(missing) == 0 {
+		decision := string(aiPolicy.CheckCommand(command))
+		out["policy"] = decision
+		out["risk"] = decision
+	} else {
+		out["hint"] = "还有变量未填，请补全 variables 后重试"
+	}
+	out["ui"] = map[string]any{
+		"type":       "snippet",
+		"snippet_id": item.ID,
+		"name":       item.Name,
+		"body":       item.Body,
+		"variables":  values,
+	}
+	return json.Marshal(out)
+}
+
+// snippetScopeError enforces host/tag-scoped snippets. A scoped snippet can
+// only be verified with a pane context, so callers without one are rejected
+// rather than silently allowed.
+func (r *appRuntime) snippetScopeError(ctx context.Context, item snippet.Snippet, hostID string) error {
+	switch item.Scope {
+	case snippet.ScopeHost:
+		if hostID == "" {
+			return errors.New("该片段限定单台主机，需要传入 pane_id 才能校验")
+		}
+		if item.ScopeRef != hostID {
+			return fmt.Errorf("该片段仅限主机 %s 使用", item.ScopeRef)
+		}
+	case snippet.ScopeTag:
+		if hostID == "" {
+			return errors.New("该片段限定标签主机，需要传入 pane_id 才能校验")
+		}
+		record, err := r.hostRecord(ctx, hostID)
+		if err != nil {
+			return err
+		}
+		for _, tag := range record.Tags {
+			if strings.EqualFold(tag, item.ScopeRef) {
+				return nil
+			}
+		}
+		return fmt.Errorf("该片段需要主机标签 %q，当前主机不具备", item.ScopeRef)
+	}
+	return nil
+}
+
+// fillSnippetBuiltins fills host/user/hostname/date from the pane's host when
+// the caller did not supply them. cwd and selection are terminal-only and are
+// left for the frontend to fill.
+func (r *appRuntime) fillSnippetBuiltins(ctx context.Context, values map[string]string, hostID string) {
+	if hostID == "" {
+		return
+	}
+	record, err := r.hostRecord(ctx, hostID)
+	if err != nil {
+		return
+	}
+	setSnippetDefault(values, "host", record.Name)
+	setSnippetDefault(values, "user", record.User)
+	setSnippetDefault(values, "hostname", record.Addr)
+	setSnippetDefault(values, "date", time.Now().Format("2006-01-02"))
+}
+
+func setSnippetDefault(values map[string]string, key, value string) {
+	if value == "" || values[key] != "" {
+		return
+	}
+	values[key] = value
+}
+
+func (r *appRuntime) hostRecord(ctx context.Context, hostID string) (host.Host, error) {
+	r.mu.RLock()
+	hosts := r.hosts
+	r.mu.RUnlock()
+	if hosts == nil {
+		return host.Host{}, errors.New("app: vault is locked")
+	}
+	return hosts.Get(ctx, hostID)
+}
+
 func (r *appRuntime) toolSessionInfo(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
 	var params struct {
 		PaneID string `json:"pane_id"`
@@ -363,7 +521,11 @@ func (r *appRuntime) toolSftpUpload(ctx context.Context, input json.RawMessage) 
 		return nil, err
 	}
 	if err := remotesftp.Transfer(ctx, local, params.LocalPath, session.fs, dest,
-		remotesftp.TransferOptions{Recursive: entry.IsDir, Conflict: remotesftp.ConflictRename}); err != nil {
+		remotesftp.TransferOptions{
+			Recursive:   entry.IsDir,
+			Conflict:    remotesftp.ConflictRename,
+			Concurrency: transferConcurrency(r.behaviorSettings().SFTPConcurrency),
+		}); err != nil {
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"host_id": params.HostID, "remote_path": dest, "bytes": entry.Size})
@@ -406,7 +568,11 @@ func (r *appRuntime) toolSftpDownload(ctx context.Context, input json.RawMessage
 		return nil, fmt.Errorf("%w: invalid remote file name", errAIToolInput)
 	}
 	if err := remotesftp.Transfer(ctx, session.fs, params.RemotePath, local, name,
-		remotesftp.TransferOptions{Recursive: entry.IsDir, Conflict: remotesftp.ConflictRename}); err != nil {
+		remotesftp.TransferOptions{
+			Recursive:   entry.IsDir,
+			Conflict:    remotesftp.ConflictRename,
+			Concurrency: transferConcurrency(r.behaviorSettings().SFTPConcurrency),
+		}); err != nil {
 		return nil, err
 	}
 	return json.Marshal(map[string]any{
@@ -665,7 +831,7 @@ func (r *appRuntime) execOnHost(
 	session.Stdout = stdout
 	session.Stderr = stderr
 
-	runCtx, cancel := context.WithTimeout(ctx, maxAICommandTimeout)
+	runCtx, cancel := context.WithTimeout(ctx, commandTimeout(r.behaviorSettings().CommandTimeoutSec))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- session.Run(command) }()

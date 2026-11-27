@@ -368,6 +368,7 @@ func TestStore_RoundTripKeepsVariables(t *testing.T) {
 		t.Fatalf("variable mismatch: %+v", got.Variables[0])
 	}
 
+	// #nosec G304 -- path is a t.TempDir() file owned by this test.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile() error = %v", err)

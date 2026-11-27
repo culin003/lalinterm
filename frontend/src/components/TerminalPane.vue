@@ -17,6 +17,7 @@ import {
 } from '../terminal/history'
 import { applyInputLine, initialInputLine, type InputLineState } from '../terminal/inputLine'
 import { formatPastePreview, isMultiline } from '../terminal/paste'
+import { stripMouseReports } from '../terminal/mouse'
 import {
   isSudoOnlyInput,
   moveSuggestionIndex,
@@ -113,6 +114,12 @@ let suppressTimer: ReturnType<typeof setTimeout> | null = null
 let statsTimer: ReturnType<typeof setTimeout> | null = null
 let outputTail = ''
 let awaitingPassword = false
+// 自动重连：意外断开后按指数退避重试，手动断开后不再打扰。
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+let reconnectAttempts = 0
+let manualDisconnect = false
+let disposed = false
+const maxReconnectAttempts = 5
 // 一旦在命令名后输入空格，本行都不再提示；回车/Ctrl+C 后才重置。
 // 独立于输入行跟踪，即使跟踪中途失效也不会误弹提示。
 let argumentStage = false
@@ -195,6 +202,8 @@ function submittedCommand(): string {
 }
 
 // 终端键盘输入统一在这里分发；连接断开时按回车即可重连。
+// 键盘粘贴（Ctrl+Shift+V）由 xterm 的 paste 逻辑经 onData 发送，同样要过
+// 多行确认，否则一段多行内容会被远端 Shell 逐条执行。
 function handleData(data: string): void {
   if (status.value === 'disconnected' && props.pane.host_id && data === '\r') {
     void connect()
@@ -203,6 +212,18 @@ function handleData(data: string): void {
   terminalStore.focusPane(props.pane.id)
   if (status.value !== 'connected') return
 
+  // 密码输入期间不弹确认，避免密码出现在对话框预览里。
+  if (!awaitingPassword && isMultiline(data)) {
+    guardMultiline(data, () => sendTerminalData(data))
+    return
+  }
+  sendTerminalData(data)
+}
+
+function sendTerminalData(raw: string): void {
+  const data =
+    (settingsStore.settings?.terminal.mouse_reporting ?? true) ? raw : stripMouseReports(raw)
+  if (!data) return
   // 回车表示命令提交：记录前先取出当前输入行，随后 inputLine 会被重置。
   const submitted = data.includes('\r') || data.includes('\n')
   if (submitted && !awaitingPassword) {
@@ -286,6 +307,7 @@ function applyTerminalOptions(): void {
     terminal.options.letterSpacing = config.letter_spacing ?? 0
     terminal.options.cursorStyle = cursorStyle(config.cursor)
     terminal.options.scrollback = config.scrollback || 1000
+    host.value?.classList.toggle('terminal-host--ligatures', Boolean(config.ligatures))
   }
   // 视图被 v-show 隐藏时不要 fit，避免发送 0×0 尺寸。
   if (host.value && host.value.clientWidth > 0 && host.value.clientHeight > 0) fitAddon?.fit()
@@ -436,7 +458,11 @@ onMounted(() => {
   writeParsedDisposable = terminal.onWriteParsed(() => scheduleReport())
   // 记录当前选中文本，供片段内置变量 `${selection}` 使用。
   selectionDisposable = terminal.onSelectionChange(() => {
-    terminalStore.updateContext(props.pane.id, { selection: terminal?.getSelection() ?? '' })
+    const selection = terminal?.getSelection() ?? ''
+    terminalStore.updateContext(props.pane.id, { selection })
+    if (selection && (settingsStore.settings?.terminal.copy_on_select ?? false)) {
+      void navigator.clipboard?.writeText(selection).catch(() => undefined)
+    }
   })
 
   if (props.pane.host_id && !props.pane.disconnected) {
@@ -447,8 +473,37 @@ onMounted(() => {
   reportStats()
 })
 
+function autoReconnectEnabled(): boolean {
+  return (
+    Boolean(props.pane.host_id) &&
+    !manualDisconnect &&
+    (settingsStore.settings?.behavior.reconnect ?? true)
+  )
+}
+
+function clearReconnectTimer(): void {
+  if (reconnectTimer) clearTimeout(reconnectTimer)
+  reconnectTimer = null
+}
+
+function scheduleReconnect(): void {
+  if (disposed || !autoReconnectEnabled() || reconnectTimer) return
+  if (reconnectAttempts >= maxReconnectAttempts) {
+    writeLine('[自动重连已停止] 请按回车键手动重连。')
+    return
+  }
+  reconnectAttempts += 1
+  const delay = Math.min(1000 * 2 ** (reconnectAttempts - 1), 15000)
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null
+    if (status.value !== 'connected' && terminal) void connect()
+  }, delay)
+}
+
 async function connect(): Promise<void> {
   if (!terminal || !props.pane.host_id || status.value === 'connecting') return
+  clearReconnectTimer()
+  manualDisconnect = false
   status.value = 'connecting'
   error.value = ''
   // 重新连接后旧的目录/选中文本已失效，先清掉，等远端或用户重新提供。
@@ -460,7 +515,13 @@ async function connect(): Promise<void> {
       terminal.rows,
       terminal.cols,
     )
+    // 组件在连接握手期间被卸载：释放后端会话，避免事件监听泄漏。
+    if (disposed || !terminal) {
+      void AppService.TerminalDisconnect(props.pane.id)
+      return
+    }
     status.value = 'connected'
+    reconnectAttempts = 0
     outputTail = ''
     awaitingPassword = false
     argumentStage = false
@@ -502,17 +563,23 @@ async function connect(): Promise<void> {
         status.value = 'disconnected'
         writeLine('\r\n[已断开] 按回车键重新连接。')
         reportStats()
+        scheduleReconnect()
       }
     })
   } catch (cause) {
+    if (disposed) return
     status.value = 'disconnected'
     error.value = cause instanceof Error ? cause.message : String(cause)
     writeLine(`[连接失败] ${error.value}`)
     reportStats()
+    scheduleReconnect()
   }
 }
 
 function disconnect(): void {
+  manualDisconnect = true
+  clearReconnectTimer()
+  reconnectAttempts = 0
   unsubscribe?.()
   unsubscribe = null
   void AppService.TerminalDisconnect(props.pane.id)
@@ -529,7 +596,8 @@ function disconnect(): void {
 }
 
 onBeforeUnmount(() => {
-  if (status.value === 'connected') disconnect()
+  disposed = true
+  if (status.value === 'connected' || status.value === 'connecting') disconnect()
   observer?.disconnect()
   dataDisposable?.dispose()
   dataDisposable = null
@@ -541,6 +609,7 @@ onBeforeUnmount(() => {
   if (suppressTimer) clearTimeout(suppressTimer)
   if (resizeTimer) clearTimeout(resizeTimer)
   if (statsTimer) clearTimeout(statsTimer)
+  clearReconnectTimer()
   terminalStore.remove(props.pane.id)
   terminal?.dispose()
   terminal = null
@@ -629,8 +698,9 @@ async function pasteText(): Promise<void> {
     // 右键菜单会移除菜单按钮，先把焦点还给终端，再粘贴。
     terminal?.focus()
     if (!text) return
-    // 多行粘贴先确认；交给 xterm 的 paste，复用它的换行转换与括号粘贴处理。
-    guardMultiline(text, () => terminal?.paste(text))
+    // 交给 xterm 的 paste，复用它的换行转换与括号粘贴处理；
+    // 多行确认统一由 paste 触发的 onData（handleData）完成。
+    terminal?.paste(text)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
   }

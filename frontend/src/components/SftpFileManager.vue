@@ -44,6 +44,9 @@ const localMenu = ref<{ entry: FileRow; x: number; y: number } | null>(null)
 const remoteMenu = ref<{ entry: FileRow; x: number; y: number } | null>(null)
 
 let unsubscribe: (() => void) | null = null
+// 快速切换目录时丢弃较早请求的返回，避免旧目录覆盖新目录。
+let localSeq = 0
+let remoteSeq = 0
 
 function toRow(entry: Entry): FileRow {
   return {
@@ -86,8 +89,10 @@ function progressPercent(item: TransferItem): number {
 
 async function refreshLocal(): Promise<void> {
   localError.value = ''
+  const seq = ++localSeq
   try {
     const result = (await AppService.SftpLocalList(localPath.value)) ?? []
+    if (seq !== localSeq) return
     localEntries.value = result.map(toRow)
     if (!localPath.value && result.length && result[0]?.path) {
       localPath.value = parentOf(result[0].path)
@@ -99,6 +104,7 @@ async function refreshLocal(): Promise<void> {
       selectedLocal.value = null
     }
   } catch (cause) {
+    if (seq !== localSeq) return
     localError.value = cause instanceof Error ? cause.message : String(cause)
   }
 }
@@ -109,8 +115,10 @@ async function refreshRemote(): Promise<void> {
     remoteError.value = '该窗格没有关联的主机'
     return
   }
+  const seq = ++remoteSeq
   try {
     const result = (await AppService.SftpList(hostID, remotePath.value)) ?? []
+    if (seq !== remoteSeq) return
     remoteEntries.value = result.map(toRow)
     if (
       selectedRemote.value &&
@@ -122,6 +130,7 @@ async function refreshRemote(): Promise<void> {
       remotePath.value = parentOf(result[0].path)
     }
   } catch (cause) {
+    if (seq !== remoteSeq) return
     remoteError.value = cause instanceof Error ? cause.message : String(cause)
   }
 }

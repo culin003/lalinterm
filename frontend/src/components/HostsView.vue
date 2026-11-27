@@ -55,6 +55,8 @@ const useJump = ref(false)
 const jumps = ref<JumpForm[]>([])
 const removeTarget = ref<Host | null>(null)
 const editingId = ref<string | null>(null)
+// 编辑前主机已保存的认证类型：留空私钥只在原本就用私钥的主机上复用旧凭据。
+const storedAuthType = ref<AuthType>('password')
 const rowMenu = ref<{ host: Host; x: number; y: number } | null>(null)
 const testing = ref(false)
 const testResult = ref<HostTestResult | null>(null)
@@ -103,6 +105,7 @@ function resetForm(): void {
   testResult.value = null
   testError.value = ''
   editingId.value = null
+  storedAuthType.value = 'password'
   form.value = {
     name: '',
     addr: '',
@@ -129,6 +132,7 @@ async function openEdit(host: Host): Promise<void> {
   form.value.port = host.port
   form.value.user = host.user
   authType.value = (await session.hostAuthType(host.id)) === 'key' ? 'key' : 'password'
+  storedAuthType.value = authType.value
   const ids = host.jump_ids ?? []
   useJump.value = ids.length > 0
   jumps.value = ids.map((id) => {
@@ -219,7 +223,10 @@ function credentialFields(current: {
 
 // 校验并组装提交载荷；保存与连接测试共用，保证两者测试的是同一份配置。
 function buildPayload(): HostInput | null {
-  if (authType.value === 'key' && !form.value.keyPath.trim()) {
+  // 编辑原本用私钥的主机时，留空表示沿用已保存的私钥（后端同样按空值保留）。
+  const keepsStoredKey =
+    Boolean(editingId.value) && storedAuthType.value === 'key' && authType.value === 'key'
+  if (authType.value === 'key' && !form.value.keyPath.trim() && !keepsStoredKey) {
     session.error = '请先选择目标主机的私钥文件'
     return null
   }

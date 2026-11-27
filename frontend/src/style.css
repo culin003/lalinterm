@@ -858,6 +858,10 @@ body.is-resizing * {
   overflow: hidden;
 }
 
+.terminal-host--ligatures .xterm-rows {
+  font-variant-ligatures: contextual;
+}
+
 .sftp-manager {
   display: flex;
   min-height: 0;
@@ -2500,6 +2504,7 @@ body.is-resizing * {
 }
 
 .ai-chat__suggestion button,
+.ai-chat__snippet-actions button,
 .ai-chat__compose-actions button,
 .ai-chat__panel-actions button,
 .ai-profile-row__actions button,
@@ -2511,6 +2516,59 @@ body.is-resizing * {
   color: var(--text);
   font-size: 11px;
   cursor: pointer;
+}
+
+.ai-chat__snippet {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+}
+
+.ai-chat__snippet-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.ai-chat__snippet-label {
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.ai-chat__snippet-name {
+  font-weight: 600;
+}
+
+.ai-chat__snippet-cmd {
+  display: block;
+  overflow-x: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.ai-chat__snippet-missing {
+  margin: 4px 0 0;
+  color: var(--danger);
+  font-size: 11px;
+}
+
+.ai-chat__snippet-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
 }
 
 .ai-chat__typing {

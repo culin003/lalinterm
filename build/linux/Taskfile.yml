@@ -119,6 +119,9 @@ tasks:
         cp "{{.ROOT_DIR}}/build/linux/{{.APP_NAME}}.desktop" "$STAGE/"
         cp "{{.ROOT_DIR}}/build/icons/128x128.png" "$STAGE/{{.APP_NAME}}.png"
         cp "{{.ROOT_DIR}}/build/linux/INSTALL.md" "$STAGE/INSTALL.md"
+        cp "{{.ROOT_DIR}}/README.md" "$STAGE/README.md"
+        # 有许可证文本时必须随分发包一起分发；缺失说明尚未确定许可证，发布前需补齐。
+        if [ -f "{{.ROOT_DIR}}/LICENSE" ]; then cp "{{.ROOT_DIR}}/LICENSE" "$STAGE/LICENSE"; fi
         tar -czf "{{.ROOT_DIR}}/bin/${NAME}.tar.gz" -C "{{.ROOT_DIR}}/bin" "$NAME"
         rm -rf "$STAGE"
         (cd "{{.ROOT_DIR}}/bin" && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")

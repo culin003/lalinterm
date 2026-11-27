@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import AiPanel from './components/AiPanel.vue'
 import HostsView from './components/HostsView.vue'
@@ -18,6 +18,7 @@ import { useWorkspaceStore } from './stores/workspace'
 const app = useAppStore()
 const ai = useAiStore()
 const session = useSessionStore()
+const settings = useSettingsStore()
 const view = ref<'terminal' | 'proxy' | 'hosts' | 'ai' | 'settings'>('hosts')
 const sidebarCollapsed = ref(localStorage.getItem('lalinterm.sidebar-collapsed') === '1')
 
@@ -40,15 +41,47 @@ onMounted(async () => {
   ai.setApi(createAiApi())
   ai.startEvents()
   // 主题在锁屏界面之前就要生效，因此启动时独立加载设置。
-  await useSettingsStore().load()
+  await settings.load()
   await app.loadInfo()
   await session.loadState()
   await loadWorkspace()
+  window.addEventListener('pointerdown', scheduleAutoLock, { passive: true })
+  window.addEventListener('keydown', scheduleAutoLock)
+  window.addEventListener('wheel', scheduleAutoLock, { passive: true })
+  scheduleAutoLock()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', scheduleAutoLock)
+  window.removeEventListener('keydown', scheduleAutoLock)
+  window.removeEventListener('wheel', scheduleAutoLock)
+  if (autoLockTimer) clearTimeout(autoLockTimer)
 })
 
 async function loadWorkspace(): Promise<void> {
+  // 关闭「恢复布局」时从空工作区启动，但仍继续把当前布局写回存储。
+  if (settings.settings?.behavior.restore_layout === false) return
   await useWorkspaceStore().load()
 }
+
+let autoLockTimer: ReturnType<typeof setTimeout> | null = null
+
+// 无操作达到设定分钟数后锁定保险库；0 表示关闭自动锁定。
+function scheduleAutoLock(): void {
+  if (autoLockTimer) clearTimeout(autoLockTimer)
+  autoLockTimer = null
+  const minutes = settings.settings?.behavior.auto_lock_minutes ?? 0
+  if (!session.state?.unlocked || minutes <= 0) return
+  autoLockTimer = setTimeout(() => {
+    autoLockTimer = null
+    void session.lock()
+  }, minutes * 60_000)
+}
+
+watch(
+  [() => settings.settings?.behavior.auto_lock_minutes, () => session.state?.unlocked],
+  scheduleAutoLock,
+)
 
 function confirmPrompt(accepted: boolean): void {
   const current = session.prompt
