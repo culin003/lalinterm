@@ -1,3 +1,4 @@
+import { Events } from '@wailsio/runtime'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
@@ -51,6 +52,47 @@ export const useTerminalStore = defineStore('terminal', () => {
     frozenLayoutWidth.value = null
   }
 
+  // 窗口级缩放/最大化/还原期间暂停 xterm fit：容器尺寸逐帧变化时 fit 会对整段
+  // scrollback 做 reflow，是 Windows 下卡顿、右侧栏被挤的主要来源。尺寸稳定后
+  // endWindowResize 递增版本号，各窗格据此统一补一次 fit。
+  const windowResizing = ref(false)
+  const windowResizeVersion = ref(0)
+  let windowSettleTimer: ReturnType<typeof setTimeout> | null = null
+  const windowSettleMs = 250
+
+  // 开始（或持续）一次窗口缩放。WindowDidResize 会在拖动/最大化/还原动画期间
+  // 连续触发，每次触发都重置静默计时器，只有尺寸真正稳定后才结束。
+  function beginWindowResize(): void {
+    windowResizing.value = true
+    if (windowSettleTimer) clearTimeout(windowSettleTimer)
+    windowSettleTimer = setTimeout(() => {
+      windowSettleTimer = null
+      endWindowResize()
+    }, windowSettleMs)
+  }
+
+  function endWindowResize(): void {
+    if (windowSettleTimer) {
+      clearTimeout(windowSettleTimer)
+      windowSettleTimer = null
+    }
+    if (!windowResizing.value) return
+    windowResizing.value = false
+    windowResizeVersion.value++
+  }
+
+  // 订阅系统窗口事件（应用生命周期内有效）。WindowMaximise/WindowRestore/
+  // WindowUnMaximise 覆盖各平台的最大化与还原；Windows 原生拖动由
+  // WindowStartResize/WindowEndResize 给出确定起止，其余平台由 WindowDidResize
+  // 去抖兜底。beginWindowResize 自带静默计时器，即使某平台漏发结束事件也不会
+  // 永久卡在「缩放中」。
+  Events.On('common:WindowMaximise', () => beginWindowResize())
+  Events.On('common:WindowRestore', () => beginWindowResize())
+  Events.On('common:WindowUnMaximise', () => beginWindowResize())
+  Events.On('common:WindowDidResize', () => beginWindowResize())
+  Events.On('windows:WindowStartResize', () => beginWindowResize())
+  Events.On('windows:WindowEndResize', () => endWindowResize())
+
   function report(paneId: string, lines: number, status: string): void {
     const current = panes.value[paneId]
     if (current && current.lines === lines && current.status === status) return
@@ -102,6 +144,10 @@ export const useTerminalStore = defineStore('terminal', () => {
     beginLayoutResize,
     endLayoutResize,
     clearLayoutFreeze,
+    windowResizing,
+    windowResizeVersion,
+    beginWindowResize,
+    endWindowResize,
     report,
     remove,
     focusPane,

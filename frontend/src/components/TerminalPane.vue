@@ -108,7 +108,11 @@ let unsubscribe: (() => void) | null = null
 let observer: ResizeObserver | null = null
 let resizeTimer: ReturnType<typeof setTimeout> | null = null
 let fitRaf = 0
-let fitFromLayoutDrag = false
+let fitDebounce: ReturnType<typeof setTimeout> | null = null
+// 记录上次真正 fit 时 host 的尺寸；RO 回调即使因为 fit 引发的布局抖动再次触发，
+// 只要 host 尺寸没变就跳过 reflow，切断「fit → 尺寸微变 → 再 fit」的循环。
+let lastFitWidth = -1
+let lastFitHeight = -1
 let suppressResize = false
 let suppressTimer: ReturnType<typeof setTimeout> | null = null
 let statsTimer: ReturnType<typeof setTimeout> | null = null
@@ -310,7 +314,12 @@ function applyTerminalOptions(): void {
     host.value?.classList.toggle('terminal-host--ligatures', Boolean(config.ligatures))
   }
   // 视图被 v-show 隐藏时不要 fit，避免发送 0×0 尺寸。
-  if (host.value && host.value.clientWidth > 0 && host.value.clientHeight > 0) fitAddon?.fit()
+  // 字号/行高变化必须强制 fit，同时刷新尺寸基准，避免 fitToHost 误判为「没变」。
+  if (host.value && host.value.clientWidth > 0 && host.value.clientHeight > 0) {
+    lastFitWidth = host.value.clientWidth
+    lastFitHeight = host.value.clientHeight
+    fitAddon?.fit()
+  }
 }
 
 // 松手后的 fit 会改变 xterm 自身尺寸，反过来触发 ResizeObserver，形成
@@ -325,34 +334,64 @@ function holdResizeUpdates(): void {
   }, 250)
 }
 
+// 窗口缩放（最大化/还原/拖动边框）与分屏拖动会逐帧触发 ResizeObserver，
+// 每帧 fit 都要 clear 整个渲染服务并对 scrollback 做 reflow，是卡顿的主要来源。
+// 这里把 RO 驱动的 fit 收敛成尾随防抖：尺寸稳定 100ms 后才补一次 fit。
+function scheduleFit(): void {
+  if (fitDebounce) clearTimeout(fitDebounce)
+  fitDebounce = setTimeout(() => {
+    fitDebounce = null
+    requestFit()
+  }, 100)
+}
+
+// 仅当 host 尺寸与上次 fit 时不同才 reflow。窗口恢复/最大化时，fit 会改变 xterm
+// 内部尺寸，反过来再触发 ResizeObserver；若 host 尺寸其实没变，这次 reflow 就是
+// 多余的，直接跳过可切断连锁刷新。返回是否真正执行了 fit。
+function fitToHost(): boolean {
+  if (!terminal || !fitAddon || !host.value) return false
+  const width = host.value.clientWidth
+  const height = host.value.clientHeight
+  // 视图被 v-show 隐藏时尺寸为 0，跳过 fit。
+  if (width === 0 || height === 0) return false
+  if (width === lastFitWidth && height === lastFitHeight) return false
+  lastFitWidth = width
+  lastFitHeight = height
+  fitAddon.fit()
+  return true
+}
+
 // 合并同一帧内的多次尺寸变化：每帧最多 fit 一次。
-// fromLayoutDrag 表示这次 fit 由命令历史栏拖动结束触发，需要在完成后屏蔽抖动。
-function requestFit(fromLayoutDrag = false): void {
-  fitFromLayoutDrag ||= fromLayoutDrag
+function requestFit(): void {
   if (fitRaf) return
   fitRaf = requestAnimationFrame(() => {
     fitRaf = 0
-    if (!terminal || !fitAddon || !host.value) {
-      fitFromLayoutDrag = false
-      return
-    }
-    // 视图被 v-show 隐藏时尺寸为 0，跳过 fit。
-    if (host.value.clientWidth === 0 || host.value.clientHeight === 0) {
-      fitFromLayoutDrag = false
-      return
-    }
-    fitAddon.fit()
-    if (fitFromLayoutDrag) {
-      fitFromLayoutDrag = false
-      holdResizeUpdates()
-    }
-    if (resizeTimer) clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(() => {
-      if (status.value === 'connected' && terminal) {
-        void AppService.TerminalResize(props.pane.id, terminal.rows, terminal.cols)
-      }
-    }, 120)
+    if (!fitToHost()) return
+    queueTerminalResize()
   })
+}
+
+// fit 完成后把新的行/列同步给远端，延迟 120ms 合并连续的 resize。
+function queueTerminalResize(): void {
+  if (resizeTimer) clearTimeout(resizeTimer)
+  resizeTimer = setTimeout(() => {
+    if (status.value === 'connected' && terminal) {
+      void AppService.TerminalResize(props.pane.id, terminal.rows, terminal.cols)
+    }
+  }, 120)
+}
+
+// 布局/窗口尺寸变化结束后调用。必须在 DOM 应用新尺寸之后、浏览器渲染当前帧
+// 之前同步 fit：rAF 会晚一帧，那一帧里容器已变窄而 xterm canvas 仍是旧尺寸，
+// 表现为右侧栏拖动/折叠结束后界面闪一下（Windows WebView2 尤甚）。
+function fitAfterLayoutChange(): void {
+  if (fitDebounce) {
+    clearTimeout(fitDebounce)
+    fitDebounce = null
+  }
+  if (!fitToHost()) return
+  holdResizeUpdates()
+  queueTerminalResize()
 }
 
 onMounted(() => {
@@ -438,19 +477,22 @@ onMounted(() => {
 
   if (host.value) {
     terminal.open(host.value)
+    lastFitWidth = host.value.clientWidth
+    lastFitHeight = host.value.clientHeight
     fitAddon.fit()
   }
 
   observer = new ResizeObserver((entries) => {
     if (!terminal || !fitAddon) return
-    // 命令历史栏拖动期间暂停 fit：容器每帧都变宽/变窄，fit 会对整段
-    // scrollback 做 reflow，是拖动卡顿的主要来源。结束后统一补一次。
-    if (terminalStore.layoutResizing || suppressResize) return
+    // 命令历史栏拖动或窗口缩放（最大化/还原/拖动边框）期间暂停 fit：
+    // 容器每帧都变宽/变窄，fit 会对整段 scrollback 做 reflow，是卡顿的主要
+    // 来源。结束后统一补一次。
+    if (terminalStore.layoutResizing || terminalStore.windowResizing || suppressResize) return
     // 视图被 v-show 隐藏时尺寸为 0，跳过 fit，避免给远端发送 0×0。
     const rect = entries[0]?.contentRect
     if (!rect || rect.width === 0 || rect.height === 0) return
-    // 下一帧再 fit，避免 fit 改变尺寸反过来触发观察循环。
-    requestFit()
+    // 连续尺寸变化期间只做最后一次 fit，避免每一帧都 reflow 整段 scrollback。
+    scheduleFit()
   })
   if (host.value) observer.observe(host.value)
   dataDisposable = terminal.onData(handleData)
@@ -606,6 +648,7 @@ onBeforeUnmount(() => {
   selectionDisposable?.dispose()
   selectionDisposable = null
   if (fitRaf) cancelAnimationFrame(fitRaf)
+  if (fitDebounce) clearTimeout(fitDebounce)
   if (suppressTimer) clearTimeout(suppressTimer)
   if (resizeTimer) clearTimeout(resizeTimer)
   if (statsTimer) clearTimeout(statsTimer)
@@ -629,11 +672,26 @@ watch(
 )
 
 // 命令历史栏拖动结束后，按最终尺寸 fit 一次，并把结果同步给远端。
+// flush: 'post' 保证在 DOM 应用新宽度之后、渲染之前同步 fit，避免容器已变窄
+// 而 canvas 仍是旧尺寸的中间帧造成闪烁。
 watch(
   () => terminalStore.layoutResizeVersion,
   () => {
-    if (!terminalStore.layoutResizing) requestFit(true)
+    if (terminalStore.layoutResizing) return
+    fitAfterLayoutChange()
   },
+  { flush: 'post' },
+)
+
+// 窗口缩放/最大化/还原稳定后，按最终尺寸只 fit 一次，同样屏蔽 fit 引发的
+// 后续抖动，切断「fit → 尺寸微变 → 再 fit」的连锁刷新。
+watch(
+  () => terminalStore.windowResizeVersion,
+  () => {
+    if (terminalStore.windowResizing) return
+    fitAfterLayoutChange()
+  },
+  { flush: 'post' },
 )
 
 // 把命令写回本窗格但不发送回车，由用户自己决定何时执行。

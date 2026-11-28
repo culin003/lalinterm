@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -228,12 +229,14 @@ func TestLoadToken(t *testing.T) {
 		t.Fatalf("LoadToken(dir) error = %v", err)
 	}
 
-	loose := filepath.Join(dir, "loose")
-	if err := os.WriteFile(loose, []byte(token), 0o644); err != nil { //nolint:gosec // Test-owned token file.
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-	if _, err := LoadToken(loose); !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("LoadToken(loose) error = %v", err)
+	if runtime.GOOS != "windows" {
+		loose := filepath.Join(dir, "loose")
+		if err := os.WriteFile(loose, []byte(token), 0o644); err != nil { //nolint:gosec // Test-owned token file.
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+		if _, err := LoadToken(loose); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("LoadToken(loose) error = %v", err)
+		}
 	}
 
 	short := filepath.Join(dir, "short")

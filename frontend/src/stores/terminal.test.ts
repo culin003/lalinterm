@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useTerminalStore } from './terminal'
 
@@ -93,5 +93,34 @@ describe('terminal store', () => {
     // 布局稳定后解除冻结，尺寸不再变化。
     store.clearLayoutFreeze()
     expect(store.frozenLayoutWidth).toBeNull()
+  })
+
+  it('tracks window resize and notifies panes once after the window settles', () => {
+    vi.useFakeTimers()
+    try {
+      const store = useTerminalStore()
+
+      expect(store.windowResizing).toBe(false)
+      expect(store.windowResizeVersion).toBe(0)
+
+      store.beginWindowResize()
+      expect(store.windowResizing).toBe(true)
+
+      // 拖动/最大化动画期间持续触发，不断重置静默计时器，保持「缩放中」。
+      store.beginWindowResize()
+      store.beginWindowResize()
+      expect(store.windowResizing).toBe(true)
+
+      // 尺寸稳定 250ms 后才结束，只通知一次。
+      vi.advanceTimersByTime(250)
+      expect(store.windowResizing).toBe(false)
+      expect(store.windowResizeVersion).toBe(1)
+
+      // 重复结束不重复通知。
+      store.endWindowResize()
+      expect(store.windowResizeVersion).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

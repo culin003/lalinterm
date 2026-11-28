@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -257,7 +258,12 @@ func LoadToken(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
-	if info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+	if info.IsDir() {
+		return "", fmt.Errorf("%w: token path is a directory", ErrInvalidToken)
+	}
+	// Windows has no POSIX permission bits: Go reports regular files as 0666
+	// there, so enforcing 0600 would reject every valid token file.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return "", fmt.Errorf("%w: token file must be 0600", ErrInvalidToken)
 	}
 	if info.Size() > MaxTokenBytes {

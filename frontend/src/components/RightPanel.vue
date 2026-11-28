@@ -47,16 +47,15 @@ const ariaLabel = computed(() => {
   return '命令历史'
 })
 
-function activeLayoutWidth(): number | null {
-  const container = aside.value?.parentElement
-  if (!container) return null
-  const active = Array.from(container.children).find(
-    (child): child is HTMLElement =>
-      child instanceof HTMLElement &&
-      child.classList.contains('workspace-layout') &&
-      child.style.display !== 'none',
-  )
-  return active ? active.getBoundingClientRect().width : null
+// 拖动/折叠动画期间右侧栏为 overlay 脱离文档流，workspace-layout 撑满整个
+// workspace-content，因此其 clientWidth 就是「终端显示区总宽度」，且是整数像素。
+// 用它减去右侧栏宽度得到精确的 xterm 容器宽度，与解冻后 flex 自动分配的宽度
+// 完全一致，避免浮点误差在解冻瞬间触发一次多余的 fit（Windows 下闪一下的来源）。
+function workspaceContentWidth(): number | null {
+  const container = aside.value?.closest('.workspace-content')
+  return container instanceof HTMLElement && container.clientWidth > 0
+    ? container.clientWidth
+    : null
 }
 
 function stopResize(): void {
@@ -67,11 +66,9 @@ function stopResize(): void {
   document.body.classList.remove('is-resizing')
   localStorage.setItem(widthKey, String(width.value))
 
-  const containerWidth = aside.value?.parentElement?.getBoundingClientRect().width
-  const finalWidth =
-    containerWidth === undefined || width.value > containerWidth
-      ? null
-      : containerWidth - width.value
+  const baseWidth = workspaceContentWidth()
+  const panelWidth = width.value
+  const finalWidth = baseWidth === null || panelWidth >= baseWidth ? null : baseWidth - panelWidth
   terminalStore.endLayoutResize(finalWidth)
 
   if (unfreezeTimer) clearTimeout(unfreezeTimer)
@@ -88,10 +85,9 @@ function finishToggle(): void {
   }
   if (!animating.value) return
   animating.value = false
-  const containerWidth = aside.value?.parentElement?.getBoundingClientRect().width
+  const baseWidth = workspaceContentWidth()
   const panelWidth = collapsed.value ? collapsedWidth : width.value
-  const finalWidth =
-    containerWidth === undefined || panelWidth > containerWidth ? null : containerWidth - panelWidth
+  const finalWidth = baseWidth === null || panelWidth >= baseWidth ? null : baseWidth - panelWidth
   resizing.value = false
   terminalStore.endLayoutResize(finalWidth)
   if (unfreezeTimer) clearTimeout(unfreezeTimer)
@@ -104,10 +100,11 @@ function finishToggle(): void {
 function toggleCollapsed(): void {
   if (cleanupResize) stopResize()
   finishToggle()
-  const currentWidth = activeLayoutWidth()
   resizing.value = true
   animating.value = true
-  terminalStore.beginLayoutResize(currentWidth)
+  // 折叠/展开动画期间右侧栏浮在上方（overlay）脱离文档流，终端容器保持满宽稳定，
+  // 无需再冻结 workspace-layout 宽度，避免与 flex 布局冲突导致 WebView2 闪烁。
+  terminalStore.beginLayoutResize(null)
   collapsed.value = !collapsed.value
   localStorage.setItem(collapsedKey, collapsed.value ? '1' : '0')
   animTimer = setTimeout(() => {
@@ -134,7 +131,8 @@ function startResize(event: PointerEvent): void {
   }
   document.body.classList.add('is-resizing')
   resizing.value = true
-  terminalStore.beginLayoutResize(activeLayoutWidth())
+  // 拖动期间右侧栏为 overlay 脱离文档流，终端容器保持稳定，无需冻结其宽度。
+  terminalStore.beginLayoutResize(null)
 
   const move = (next: PointerEvent) => {
     width.value = Math.min(maxWidth, Math.max(minWidth, startWidth + startX - next.clientX))

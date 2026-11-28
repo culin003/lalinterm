@@ -644,7 +644,7 @@ func (v *Vault) loadWithPassword(password string) (fileHeader, []byte, *document
 		if parseErr != nil {
 			rememberError(&firstErr, i, parseErr)
 			if !retryable(parseErr) {
-				return fileHeader{}, nil, nil, parseErr
+				return fileHeader{}, nil, nil, fmt.Errorf("%w (path=%q size=%d)", parseErr, path, len(data))
 			}
 			continue
 		}
@@ -654,7 +654,9 @@ func (v *Vault) loadWithPassword(password string) (fileHeader, []byte, *document
 			zeroBytes(dek)
 			rememberError(&firstErr, i, unwrapErr)
 			if !retryable(unwrapErr) {
-				return fileHeader{}, nil, nil, unwrapErr
+				return fileHeader{}, nil, nil, fmt.Errorf(
+					"%w (path=%q size=%d kdf={time:%d memory:%d threads:%d} salt=%x)",
+					unwrapErr, path, len(data), h.Params.Time, h.Params.Memory, h.Params.Threads, h.Salt)
 			}
 			continue
 		}
@@ -664,7 +666,7 @@ func (v *Vault) loadWithPassword(password string) (fileHeader, []byte, *document
 			zeroBytes(dek)
 			rememberError(&firstErr, i, openErr)
 			if !retryable(openErr) {
-				return fileHeader{}, nil, nil, openErr
+				return fileHeader{}, nil, nil, fmt.Errorf("%w (path=%q size=%d)", openErr, path, len(data))
 			}
 			continue
 		}
@@ -672,7 +674,8 @@ func (v *Vault) loadWithPassword(password string) (fileHeader, []byte, *document
 		return h, dek, doc, nil
 	}
 
-	return fileHeader{}, nil, nil, normalizeLoadError(firstErr)
+	err := normalizeLoadError(firstErr)
+	return fileHeader{}, nil, nil, fmt.Errorf("%w (paths=%v)", err, v.candidatePaths())
 }
 
 func (v *Vault) loadWithKeyring() (fileHeader, []byte, *document, error) {

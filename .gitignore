@@ -8,3 +8,5 @@ frontend/coverage
 .DS_Store
 # 本地运行时数据目录（可能含凭据/会话，体积大），绝不入库
 /home/
+# Wails 生成的 WebView2 引导安装程序（构建时由 wails3 generate webview2bootstrapper 生成）
+build/windows/nsis/MicrosoftEdgeWebview2Setup.exe

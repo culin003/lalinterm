@@ -135,7 +135,7 @@ func Default() Settings {
 			FontFamily:        "JetBrains Mono, monospace",
 			FontSize:          14,
 			LineHeight:        1.35,
-			LetterSpacing:     0,
+			LetterSpacing:     0.5,
 			FontWeight:        "normal",
 			Cursor:            "block",
 			Scrollback:        10_000,
